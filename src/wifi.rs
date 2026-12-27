@@ -32,7 +32,7 @@ impl WifiLoop {
         let net_if = if self.state.ap_mode {
             EspNetif::new_with_conf(&netif::NetifConfiguration::wifi_default_client())?
         } else {
-            let config = self.state.config.read().await.clone();
+            let config = self.state.config.read().await.settings.clone();
             let ipv4_config = if config.v4dhcp {
                 ipv4::ClientConfiguration::DHCP(ipv4::DHCPClientSettings {
                     hostname: Some(
@@ -84,7 +84,7 @@ impl WifiLoop {
         })?;
 
         let espwifi = EspWifi::wrap_all(wifidriver, net_if, ap_netif)?;
-        let mut wifi = AsyncWifi::wrap(espwifi, sysloop, timer.clone())?;
+        let mut wifi = AsyncWifi::wrap(espwifi, sysloop, timer)?;
 
         if self.state.ap_mode {
             return Box::pin(self.run_ap_mode(&mut wifi)).await;
@@ -92,39 +92,6 @@ impl WifiLoop {
 
         Box::pin(self.configure(&mut wifi)).await?;
 
-        if let Err(e) = Box::pin(self.initial_connect(&mut wifi)).await {
-            error!("WiFi connection failed: {e:?}");
-            error!("Resetting...");
-            sleep(Duration::from_secs(5)).await;
-            esp_idf_hal::reset::restart();
-        }
-        info!("WiFi is connected.");
-        sleep(Duration::from_secs(2)).await;
-
-        let netif = wifi.wifi().sta_netif();
-        let ip_info = netif.get_ip_info()?;
-        *self.state.if_index.write().await = netif.get_index();
-        *self.state.ip_addr.write().await = ip_info.ip;
-        *self.state.ping_ip.write().await = Some(ip_info.subnet.gateway);
-
-        // wait for NTP synchronization to complete
-        let ntp = sntp::EspSntp::new_default()?;
-        sleep(Duration::from_secs(5)).await;
-        let mut cnt: u16 = 0;
-        loop {
-            if Utc::now().year() > 2020 && ntp.get_sync_status() == sntp::SyncStatus::Completed {
-                break;
-            }
-
-            if cnt > 120 {
-                esp_idf_hal::reset::restart();
-            }
-            cnt = cnt.saturating_add(1);
-            sleep(Duration::from_millis(1000)).await;
-        }
-        info!("NTP ok.");
-
-        *self.state.net_up.write().await = true;
         Box::pin(self.stay_connected(&mut wifi)).await
     }
 
@@ -133,9 +100,7 @@ impl WifiLoop {
 
         let netif = wifi.wifi().ap_netif();
         let ip_info = netif.get_ip_info()?;
-        *self.state.if_index.write().await = netif.get_index();
         *self.state.ip_addr.write().await = ip_info.ip;
-        *self.state.ping_ip.write().await = None;
         *self.state.net_up.write().await = true;
         self.state.led_on().await?;
 
@@ -168,7 +133,7 @@ impl WifiLoop {
 
     pub async fn configure(&self, wifi: &mut AsyncWifi<EspWifi<'_>>) -> AppResult<()> {
         info!("WiFi setting credentials...");
-        let config = self.state.config.read().await.clone();
+        let config = self.state.config.read().await.settings.clone();
 
         let mut client_cfg = ClientConfiguration {
             ssid: config
@@ -250,49 +215,46 @@ impl WifiLoop {
         Ok(())
     }
 
-    pub async fn initial_connect(&self, wifi: &mut AsyncWifi<EspWifi<'_>>) -> AppResult<()> {
-        self.do_connect_loop(wifi, true).await
-    }
-
-    pub async fn stay_connected(&self, wifi: &mut AsyncWifi<EspWifi<'_>>) -> AppResult<()> {
-        self.do_connect_loop(wifi, false).await
-    }
-
-    async fn do_connect_loop(&self, wifi: &mut AsyncWifi<EspWifi<'_>>, initial: bool) -> AppResult<()> {
+    async fn stay_connected(&self, wifi: &mut AsyncWifi<EspWifi<'_>>) -> AppResult<()> {
+        let mut clock = None;
+        let mut backoff = 1;
         loop {
-            // Wait for disconnect before trying to connect again.  This loop ensures
-            // we stay connected and is commonly missing from trivial examples as it's
-            // way too difficult to showcase the core logic of an example and have
-            // a proper Wi-Fi event loop without a robust async runtime.  Fortunately, we can do it
-            // now!
-            Box::pin(wifi.wifi_wait(|w| w.is_up(), None)).await.ok();
-
             info!("WiFi connecting...");
-            Box::pin(wifi.connect()).await.ok();
-
-            // Apply the 30s timeout here — this is the call that actually waits for the
-            // connection. The previous wifi_wait returns immediately at boot since WiFi
-            // isn't up yet, so the timeout there was effectively useless.
-            let timeout = if initial { Some(Duration::from_secs(30)) } else { None };
-            info!("WiFi waiting for association...");
-            match Box::pin(wifi.ip_wait_while(|w| w.is_up().map(|s| !s), timeout)).await {
-                Ok(_) => {}
-                Err(e) => {
-                    error!("WiFi error: {e:?}");
-
-                    // only exit here if this is initial connection
-                    // otherwise, keep trying
-                    if initial {
-                        return Err(e.into());
+            match Box::pin(timeout(Duration::from_secs(30), async {
+                Box::pin(wifi.connect()).await?;
+                Box::pin(wifi.wait_netif_up()).await
+            }))
+            .await
+            {
+                Ok(Ok(())) => {
+                    backoff = 1;
+                    if clock.is_none() {
+                        match sntp::EspSntp::new_default() {
+                            Ok(sntp) => clock = Some(sntp),
+                            Err(error) => warn!("NTP could not start: {error}"),
+                        }
+                    }
+                    info!("WiFi connected.");
+                    while wifi.is_up().unwrap_or(false) {
+                        let netif = wifi.wifi().sta_netif();
+                        if let Ok(ip_info) = netif.get_ip_info() {
+                            let rssi = wifi.wifi().driver().get_ap_info().ok().map(|ap| ap.signal_strength);
+                            *self.state.ip_addr.write().await = ip_info.ip;
+                            *self.state.wifi_rssi_dbm.write().await = rssi;
+                            *self.state.net_up.write().await = !ip_info.ip.is_unspecified();
+                        }
+                        sleep(Duration::from_secs(2)).await;
                     }
                 }
+                Ok(Err(error)) => warn!("WiFi connection failed: {error}"),
+                Err(_) => warn!("WiFi connection timed out"),
             }
-
-            info!("WiFi connected.");
-            if initial {
-                return Ok(());
-            }
-            sleep(Duration::from_secs(5)).await;
+            *self.state.net_up.write().await = false;
+            *self.state.ip_addr.write().await = net::Ipv4Addr::UNSPECIFIED;
+            *self.state.wifi_rssi_dbm.write().await = None;
+            let _ = wifi.wifi_mut().disconnect();
+            sleep(Duration::from_secs(backoff)).await;
+            backoff = (backoff * 2).min(60);
         }
     }
 }

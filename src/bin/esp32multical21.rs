@@ -2,7 +2,7 @@
 
 #![warn(clippy::large_futures)]
 
-use esp_idf_svc::{eventloop::EspSystemEventLoop, ping, timer::EspTaskTimerService};
+use esp_idf_svc::{eventloop::EspSystemEventLoop, timer::EspTaskTimerService};
 use esp_idf_sys::esp;
 use esp32multical21::*;
 
@@ -11,15 +11,19 @@ const BUTTON_POLL_MS: u64 = 500;
 const BUTTON_BLINK_MS: u64 = 500;
 const BUTTON_COUNTDOWN_STEP_MS: u64 = 500;
 
-// esp_app_desc!();
+mod descriptor {
+    #![allow(unexpected_cfgs)]
+    esp_idf_sys::esp_app_desc!(true);
+}
 
 fn main() {
     esp_idf_sys::link_patches();
-    esp_idf_svc::log::EspLogger::initialize_default();
+    logging::install();
+    info!(target: logging::SERIAL_ONLY, "Reset reason: {}", unsafe { esp_idf_sys::esp_reset_reason() });
 
     if let Err(error) = run() {
-        error!("Fatal error: {error:#}");
-        error!("Rebooting...");
+        error!(target: logging::SERIAL_ONLY, "Fatal error: {error:#}");
+        error!(target: logging::SERIAL_ONLY, "Rebooting...");
         FreeRtos::delay_ms(3000);
         esp_idf_hal::reset::restart();
     }
@@ -44,7 +48,7 @@ fn run() -> anyhow::Result<()> {
     let mut nvs = nvs::EspNvs::new(nvs_default_partition.clone(), ns, true)?;
     info!("Got namespace {ns:?} from default partition");
 
-    let config = match MyConfig::from_nvs(&mut nvs) {
+    let config = match MyConfig::from_nvs(&nvs) {
         None => {
             error!("Could not read nvs config, using defaults");
             let c = MyConfig::default();
@@ -54,7 +58,6 @@ fn run() -> anyhow::Result<()> {
         }
         Some(c) => c,
     };
-    info!("My config:\n{config:#?}");
 
     let ap_mode = matches!(nvs.get_u8(AP_MODE_NVS_KEY)?, Some(1));
     if ap_mode {
@@ -63,9 +66,7 @@ fn run() -> anyhow::Result<()> {
     }
 
     let ota_slot = {
-        let mut ota = EspOta::new()?;
-        let running_slot = ota.get_running_slot()?;
-        ota.mark_running_slot_valid()?;
+        let running_slot = EspOta::new()?.get_running_slot()?;
         let slot = format!("{} ({:?})", running_slot.label, running_slot.state);
         info!("OTA slot: {slot}");
         slot
@@ -144,7 +145,6 @@ fn run() -> anyhow::Result<()> {
                     result = Box::pin(run_esphome_api(shared_state.clone())) => { error!("run_esphome_api() ended: {result:?}"); }
                     result = Box::pin(run_mdns(shared_state.clone())) => { error!("run_mdns() ended: {result:?}"); }
                     result = Box::pin(wifi_loop.run(wifidriver, sysloop, timer)) => { error!("wifi_loop.run() ended: {result:?}"); }
-                    result = Box::pin(pinger(shared_state.clone())) => { error!("pinger() ended: {result:?}"); }
                 };
             }
         }));
@@ -155,18 +155,8 @@ fn run() -> anyhow::Result<()> {
 }
 
 async fn poll_reset(mut state: Arc<Pin<Box<MyState>>>, button: PinDriver<'_, Input>) -> AppResult<()> {
-    let mut uptime: usize = 0;
-    let mut uptime_ms: u64 = 0;
     loop {
         sleep(Duration::from_millis(BUTTON_POLL_MS)).await;
-        uptime_ms = uptime_ms.saturating_add(BUTTON_POLL_MS);
-        if uptime_ms >= 1000 {
-            let secs = (uptime_ms / 1000) as usize;
-            uptime = uptime.saturating_add(secs);
-            uptime_ms %= 1000;
-            *state.uptime.write().await = uptime;
-        }
-
         if *state.reset.read().await {
             esp_idf_hal::reset::restart();
         }
@@ -196,9 +186,8 @@ async fn reset_button<'a>(
                 state.led_on().await?;
 
                 {
-                    let new_config = MyConfig::default();
                     let mut nvs = state.nvs.write().await;
-                    new_config.to_nvs(&mut nvs)?;
+                    MyConfig::reset_nvs(&mut nvs)?;
                     let _ = nvs.remove(AP_MODE_NVS_KEY)?;
                 }
                 sleep(Duration::from_millis(2000)).await;
@@ -252,33 +241,4 @@ async fn run_mdns(state: Arc<Pin<Box<MyState>>>) -> AppResult<()> {
     }
 }
 
-async fn pinger(state: Arc<Pin<Box<MyState>>>) -> AppResult<()> {
-    loop {
-        sleep(Duration::from_secs(300)).await;
-
-        if let Some(ping_ip) = *state.ping_ip.read().await {
-            let if_idx = *state.if_index.read().await;
-            if if_idx > 0 {
-                info!("Starting ping {ping_ip} (if_idx {if_idx})");
-                let conf = ping::Configuration {
-                    count: 3,
-                    interval: Duration::from_secs(1),
-                    timeout: Duration::from_secs(1),
-                    data_size: 64,
-                    tos: 0,
-                };
-                let mut ping = ping::EspPing::new(if_idx);
-                let res = ping.ping(ping_ip, &conf)?;
-                info!("Pinger result: {res:?}");
-                if res.received == 0 {
-                    error!("Ping failed, rebooting.");
-                    sleep(Duration::from_millis(2000)).await;
-                    esp_idf_hal::reset::restart();
-                }
-            } else {
-                error!("No if_index. wat?");
-            }
-        }
-    }
-}
 // EOF

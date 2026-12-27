@@ -1,10 +1,18 @@
 // form.js for esp32multical21
 
+let adminToken = "";
+let liveLog = null;
+
 document.addEventListener("DOMContentLoaded", function () {
+    bindForm("esp32admin", handleUnlock);
     bindForm("esp32cfg", handleCfgSubmit);
     bindForm("esp32fw", handleFwSubmit);
+    bindForm("esp32reset", handleReset);
+    document.getElementById("show-log").addEventListener("click", showLog);
     initUptime();
     initMeter();
+    updateSignals();
+    window.setInterval(updateSignals, 10e3);
 });
 
 function bindForm(name, handler) {
@@ -116,86 +124,183 @@ function initMeter() {
     window.setInterval(updateMeter, 30e3);
 }
 
-const handleCfgSubmit = async (event) => {
-    event.preventDefault();
-    const form = event.currentTarget;
-    const url = form.action;
-
-    setFormBusy(form, true, "Saving...");
-    setFormStatus(form, "busy", "Saving config...");
+async function updateSignals() {
+    const wifi = document.getElementById("wifi-signal");
+    const wmbus = document.getElementById("wmbus-signal");
+    let status;
     try {
-        const formData = new FormData(form);
-        const responseData = await postCfgDataAsJson({url, formData});
-        setFormStatus(form, "ok", responseData.message || "Config saved, device will reboot");
-    } catch (error) {
-        console.error(error);
-        setFormStatus(form, "error", error.message || "Config save failed");
-    } finally {
-        setFormBusy(form, false);
-    }
-};
-
-const handleFwSubmit = async (event) => {
-    event.preventDefault();
-    const form = event.currentTarget;
-    const url = form.action;
-    const firmwareUrl = String(new FormData(form).get("url") || "").trim();
-
-    try {
-        const parsed = new URL(firmwareUrl);
-        if (parsed.protocol !== "http:") {
-            throw new Error("Firmware URL must start with http://");
-        }
+        const response = await fetch("/status", {cache: "no-store"});
+        if (response.ok) status = await response.json();
     } catch (_error) {
-        setFormStatus(form, "error", "Firmware URL must start with http://");
-        return;
+        // A dropped request may indicate that station Wi-Fi is down.
     }
-
-    if (!window.confirm("Start firmware update now? The device will reboot if the update succeeds.")) {
-        return;
+    wifi.textContent = Number.isFinite(status?.wifi_rssi_dbm)
+        ? `Wi-Fi signal: ${status.wifi_rssi_dbm} dBm`
+        : "Wi-Fi signal unavailable";
+    document.getElementById("update-state").hidden = !status?.updating;
+    if (status?.setup && !status.admin_token_set && document.getElementById("settings").hidden) {
+        try {
+            await loadSettings(true);
+        } catch (_error) {
+            // Retry on the next status refresh.
+        }
     }
+    wmbus.textContent = status?.wmbus
+        ? `wMBus signal: ${status.wmbus.rssi_dbm} dBm (${status.wmbus.age_s} s ago)`
+        : "wMBus signal unavailable";
+}
 
-    setFormBusy(form, true, "Updating...");
-    setFormStatus(form, "busy", "Downloading and flashing firmware...");
+function authorization() {
+    return adminToken ? {"Authorization": `Bearer ${adminToken}`} : {};
+}
+
+async function loadSettings(enroll = false) {
+    const response = await fetchPayloadOrError("/conf", {headers: authorization(), cache: "no-store"});
+    const form = document.forms.esp32cfg;
+    for (const [name, value] of Object.entries(response.config)) {
+        const field = form.elements.namedItem(name);
+        if (!field) continue;
+        if (field.type === "checkbox") field.checked = value;
+        else field.value = value;
+    }
+    for (const [name, set] of Object.entries({
+        wifi_pass: response.wifi_password_set,
+        meter_key: response.meter_key_set,
+        mqtt_url: response.mqtt_url_set,
+    })) {
+        const field = form.elements.namedItem(name);
+        field.value = "";
+        field.placeholder = set ? "Saved. Leave blank to keep." : "";
+    }
+    const token = form.elements.namedItem("admin_token");
+    token.value = "";
+    token.required = enroll && response.enroll;
+    token.placeholder = token.required ? "At least 16 characters" : "Leave blank to keep";
+    document.getElementById("settings").hidden = false;
+    document.getElementById("maintenance").hidden = response.enroll;
+    if (response.enroll) {
+        document.forms.esp32admin.hidden = true;
+    }
+}
+
+async function handleUnlock(event) {
+    event.preventDefault();
+    liveLog?.abort();
+    const form = event.currentTarget;
+    adminToken = form.elements.token.value;
     try {
-        const formData = new FormData(form);
-        const responseData = await postFwForm({url, formData});
-        setFormStatus(form, "ok", responseData.message || "Firmware update started");
+        await loadSettings();
+        form.elements.token.value = "";
+        setFormStatus(form, "ok", "Administration unlocked");
     } catch (error) {
-        console.error(error);
-        setFormStatus(form, "error", error.message || "Firmware update failed");
+        adminToken = "";
+        document.getElementById("settings").hidden = true;
+        document.getElementById("maintenance").hidden = true;
+        setFormStatus(form, "error", error.message);
+    }
+}
+
+async function submit(form, pending, action) {
+    setFormBusy(form, true, pending);
+    setFormStatus(form, "busy", pending);
+    try {
+        const response = await action();
+        setFormStatus(form, "ok", response.message);
+    } catch (error) {
+        setFormStatus(form, "error", error.message);
     } finally {
         setFormBusy(form, false);
     }
-};
+}
 
-const postCfgDataAsJson = async ({url, formData}) => {
-    const formObj = Object.fromEntries(formData.entries());
-    formObj.wifi_wpa2ent = (formObj.wifi_wpa2ent === "on");
-    formObj.v4dhcp = (formObj.v4dhcp === "on");
-    formObj.v4mask = parseInt(formObj.v4mask, 10);
-    formObj.esphome_enable = (formObj.esphome_enable === "on");
-    formObj.mqtt_enable = (formObj.mqtt_enable === "on");
-    if (!formObj.wifi_username) formObj.wifi_username = "";
-    if (!formObj.wifi_wpa2ent) formObj.wifi_username = "";
-    if (!formObj.meter_id) formObj.meter_id = "";
-    if (!formObj.meter_key) formObj.meter_key = "";
-
-    return fetchPayloadOrError(url, {
+async function handleCfgSubmit(event) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const settings = Object.fromEntries(new FormData(form));
+    for (const field of form.querySelectorAll('input[type="checkbox"]')) {
+        settings[field.name] = field.checked;
+    }
+    settings.v4mask = Number(settings.v4mask);
+    await submit(form, "Saving settings…", () => fetchPayloadOrError(form.action, {
         method: "POST",
-        mode: "cors",
-        keepalive: false,
-        headers: {"Accept": "application/json", "Content-Type": "application/json"},
-        body: JSON.stringify(formObj)
-    });
-};
+        headers: {...authorization(), "Content-Type": "application/json"},
+        body: JSON.stringify(settings),
+    }));
+}
 
-const postFwForm = async ({url, formData}) => {
-    const params = new URLSearchParams(formData);
-    return fetchPayloadOrError(url, {
+async function handleFwSubmit(event) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const image = form.elements.image.files[0];
+    const url = form.elements.url.value.trim();
+    const ca_pem = form.elements.ca_pem.value.trim();
+    if (!image && !/^https?:\/\//.test(url)) {
+        setFormStatus(form, "error", "Choose a firmware file or enter an HTTP(S) URL");
+        return;
+    }
+    if (!window.confirm("Update the firmware and reboot the device?")) return;
+
+    await submit(form, "Updating firmware…", () => fetchPayloadOrError(image ? "/fw/upload" : form.action, {
         method: "POST",
-        body: params
-    });
-};
+        headers: authorization(),
+        body: image || new URLSearchParams({url, ca_pem}),
+    }));
+}
 
-// EOF
+async function handleReset(event) {
+    event.preventDefault();
+    if (!window.confirm("Erase the device settings and reboot?")) return;
+    const form = event.currentTarget;
+    await submit(form, "Resetting settings…", () => fetchPayloadOrError(form.action, {
+        method: "POST",
+        headers: authorization(),
+    }));
+}
+
+async function showLog() {
+    if (liveLog) {
+        liveLog.abort();
+        return;
+    }
+    const controller = new AbortController();
+    liveLog = controller;
+    const button = document.getElementById("show-log");
+    const status = document.getElementById("log-status");
+    const output = document.getElementById("log");
+    button.textContent = "Stop live log";
+    status.hidden = false;
+    status.textContent = "Connecting…";
+    output.hidden = false;
+    output.textContent = "";
+    try {
+        const response = await fetch("/log/live", {
+            headers: authorization(), cache: "no-store", signal: controller.signal,
+        });
+        if (!response.ok) {
+            const error = await response.json();
+            throw new Error(error.message || `Live log unavailable (${response.status})`);
+        }
+        if (!response.body) throw new Error("This browser cannot read the live log stream");
+        status.textContent = "Live log connected";
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        try {
+            while (true) {
+                const {done, value} = await reader.read();
+                const text = decoder.decode(value, {stream: !done});
+                const following = output.scrollHeight - output.scrollTop - output.clientHeight < 16;
+                output.textContent = (output.textContent + text).slice(-24576);
+                if (following) output.scrollTop = output.scrollHeight;
+                if (done) break;
+            }
+        } finally {
+            reader.releaseLock();
+        }
+        status.textContent = "Live log disconnected";
+    } catch (error) {
+        status.textContent = controller.signal.aborted ? "Live log stopped" : error.message;
+    } finally {
+        liveLog = null;
+        button.textContent = "Start live log";
+    }
+}

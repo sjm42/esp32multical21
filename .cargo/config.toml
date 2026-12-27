@@ -11,6 +11,8 @@ rustflags = [
     "mio_unsupported_force_poll_poll",
     "--cfg",
     "espidf_time64",
+    "--cfg",
+    "espidf_picolibc",
     "-C",
     "default-linker-libraries",
 ]
@@ -23,6 +25,8 @@ rustflags = [
     "mio_unsupported_force_poll_poll",
     "--cfg",
     "espidf_time64",
+    "--cfg",
+    "espidf_picolibc",
 ]
 
 [unstable]
@@ -31,4 +35,4 @@ build-std = ["std", "panic_abort"]
 [env]
 CRATE_CC_NO_DEFAULTS = "1"
 MCU = "esp32c3"
-ESP_IDF_VERSION = "v6.1"
+ESP_IDF_VERSION = "v6.1.1"

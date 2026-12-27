@@ -1,23 +1,32 @@
 // state.rs
 
+use std::{sync::atomic::AtomicBool, time::Instant};
+
 use crate::*;
 
 pub const AP_MODE_NVS_KEY: &str = "boot_ap";
+
+pub struct MeterReception {
+    pub rssi_dbm: f32,
+    pub received_at: Instant,
+}
 
 pub struct MyState {
     pub ap_mode: bool,
     pub ota_slot: String,
     pub config: RwLock<MyConfig>,
-    pub uptime: RwLock<usize>,
-    pub api_cnt: AtomicU32,
+    boot: Instant,
     pub net_up: RwLock<bool>,
-    pub if_index: RwLock<u32>,
     pub ip_addr: RwLock<net::Ipv4Addr>,
-    pub ping_ip: RwLock<Option<net::Ipv4Addr>>,
+    pub wifi_rssi_dbm: RwLock<Option<i8>>,
+    pub updating: AtomicBool,
+    pub mqtt_active: AtomicBool,
+    pub radio_restarts: AtomicU32,
     pub my_id: RwLock<String>,
     pub my_mac: RwLock<[u8; 6]>,
     pub my_mac_s: RwLock<String>,
     pub latest_data: RwLock<Option<MeterReading>>,
+    pub meter_reception: RwLock<Option<MeterReception>>,
     pub data_updated: RwLock<bool>,
     pub nvs: RwLock<nvs::EspNvs<nvs::NvsDefault>>,
     pub led: RwLock<PinDriver<'static, Output>>,
@@ -36,21 +45,27 @@ impl MyState {
             ap_mode,
             ota_slot,
             config: RwLock::new(config),
-            uptime: RwLock::new(0),
-            api_cnt: 0.into(),
+            boot: Instant::now(),
             net_up: RwLock::new(false),
-            if_index: RwLock::new(0),
             ip_addr: RwLock::new(net::Ipv4Addr::new(0, 0, 0, 0)),
-            ping_ip: RwLock::new(None),
+            wifi_rssi_dbm: RwLock::new(None),
+            updating: AtomicBool::new(false),
+            mqtt_active: AtomicBool::new(false),
+            radio_restarts: AtomicU32::new(0),
             my_id: RwLock::new("esp32multical_000000000000".into()),
             my_mac: RwLock::new([0, 0, 0, 0, 0, 0]),
             my_mac_s: RwLock::new("00:00:00:00:00:00".into()),
             latest_data: RwLock::new(None),
+            meter_reception: RwLock::new(None),
             data_updated: RwLock::new(false),
             nvs: RwLock::new(nvs),
             led: RwLock::new(led),
             reset: RwLock::new(false),
         }
+    }
+
+    pub fn uptime(&self) -> usize {
+        self.boot.elapsed().as_secs() as usize
     }
 
     pub async fn set_led(&self, enabled: bool) -> AppResult<()> {

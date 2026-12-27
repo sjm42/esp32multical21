@@ -15,6 +15,8 @@ This repository contains Rust firmware for ESP32 + CC1101.
 - AP mode is requested by a short press of the board button and comes up as SSID `esp32multical21` on `10.42.42.1/24`.
 - A long press of about 5 seconds performs factory reset; while held, the LED blinks, and once factory reset starts the LED stays on until reboot.
 - In AP mode, the local HTTP config UI stays available, while meter reading, MQTT, and ESPHome API are disabled.
+- USB flashing clears `otadata` and preserves NVS. On boot the firmware reads `cfg_v2` and falls back to `cfg`.
+- Updates pause MQTT while the admin-protected live log remains available at `GET /log/live`.
 - GPIO mappings are feature-gated in `src/bin/esp32multical21.rs`; current LED pins are `GPIO8` active-low on `esp32-c3` and `GPIO2` active-high on `esp-wroom-32`.
 
 ## Build, Test, and Development Commands
@@ -36,15 +38,15 @@ Run from repository root:
 - `cargo clippy --all-targets --all-features`: lint before submitting changes.
 
 ## Toolchain & ESP-IDF Compatibility
-- The configured ESP-IDF version is `v5.5.4` in `.cargo/config.toml`.
-- Published `esp-idf-sys`, `esp-idf-hal`, and `esp-idf-svc` releases used by this repository support ESP-IDF 5.5.
-- Do not switch to ESP-IDF 6.x without updating and validating the Rust ESP-IDF crate/toolchain stack; 6.x support is currently only in unreleased upstream crate changes.
+- The configured ESP-IDF version is `v6.1.1` in `.cargo/config.toml`. Both targets use `espidf_picolibc`.
+- The published Rust stack is `esp-idf-sys` 0.39.0, `esp-idf-hal` 0.48.0, and `esp-idf-svc` 0.54.2.
 - Native commands require `espup` and the exported `esp` toolchain. Docker builds use Espressif's all-target toolchain image.
 
 ## Dependency Update Notes
 - Prefer ordinary semver-compatible updates through `cargo update`; avoid `[patch]` or dependency overrides unless fixing a concrete issue.
 - Check direct dependencies separately from the full graph. Transitive crates can appear behind latest even when no direct manifest update is available.
-- As of 2026-06-12, direct dependencies are current. The only reported newer transitive crate is `matchit` (`0.8.4` locked via `axum 0.8.9`, latest `0.8.6`), so no `Cargo.toml` or `Cargo.lock` update is warranted for that alone.
+- Keep `libc` at `0.2.191` until the fix for [esp-rs/esp-idf#673](https://github.com/esp-rs/esp-idf/issues/673)
+  ships in a published `esp-idf-sys` release. Axum pins the transitive `matchit` at `0.8.4`.
 - Any change to the Rust ESP-IDF crate stack or ESP-IDF version should be validated on both `esp32-c3` and `esp-wroom-32`; run the Docker WROOM build when local Xtensa tooling is unavailable.
 
 ## Coding Style & Naming Conventions
@@ -54,7 +56,8 @@ Run from repository root:
 - Prefer small async functions and avoid large futures (Clippy threshold configured to 128 bytes).
 
 ## Testing Guidelines
-There is currently no dedicated `tests/` suite. For each change:
+Firmware logic has inline Rust tests. Run `python3 -B -m unittest discover -s tests` for the OTA size checker.
+For firmware changes:
 
 - Run `cargo check` and `cargo clippy --all-targets --all-features`.
 - When dependency or toolchain changes may affect Xtensa, also run `./docker-build.sh --wroom32`.

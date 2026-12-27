@@ -4,13 +4,14 @@ use crc::{CRC_32_ISCSI, Crc};
 
 use crate::*;
 
-pub const NVS_BUF_SIZE: usize = 256;
+pub const NVS_BUF_SIZE: usize = 1024;
 pub const HTTP_API_PORT: u16 = 80;
-const CONFIG_NAME: &str = "cfg";
+const CONFIG_NAME: &str = "cfg_v2";
+const LEGACY_CONFIG_NAME: &str = "cfg";
 
-#[derive(Clone, Debug, Serialize, Deserialize, Template)]
+#[derive(Clone, Serialize, Deserialize, Template)]
 #[template(path = "index.html.ask", escape = "html")]
-pub struct MyConfig {
+pub struct DeviceSettings {
     pub wifi_ssid: String,
     pub wifi_pass: String,
     pub wifi_wpa2ent: bool,
@@ -32,7 +33,7 @@ pub struct MyConfig {
     pub meter_key: String,
 }
 
-impl Default for MyConfig {
+impl Default for DeviceSettings {
     fn default() -> Self {
         Self {
             wifi_ssid: option_env!("WIFI_SSID").unwrap_or("internet").into(),
@@ -74,17 +75,15 @@ fn parse_hex<const N: usize>(hex: &str) -> Option<[u8; N]> {
     }
 
     let mut output = [0_u8; N];
-    for (destination, pair) in output.iter_mut().zip(bytes.chunks_exact(2)) {
-        let &[high, low] = pair else {
-            return None;
-        };
+    let (pairs, _) = bytes.as_chunks::<2>();
+    for (destination, &[high, low]) in output.iter_mut().zip(pairs) {
         *destination = (hex_nibble(high)? << 4) | hex_nibble(low)?;
     }
 
     Some(output)
 }
 
-impl MyConfig {
+impl DeviceSettings {
     /// Parse meter_id hex string (8 hex chars) to 4 bytes in wire order.
     /// The meter ID is entered as printed on the meter (big-endian),
     /// but the wire format is little-endian, so we reverse the bytes.
@@ -98,35 +97,51 @@ impl MyConfig {
     pub fn meter_key_bytes(&self) -> Option<[u8; 16]> {
         parse_hex::<16>(&self.meter_key)
     }
+}
 
-    pub fn from_nvs(nvs: &mut nvs::EspNvs<nvs::NvsDefault>) -> Option<Self> {
-        let mut nvsbuf = [0u8; NVS_BUF_SIZE];
-        info!("Reading up to {sz} bytes from nvs...", sz = NVS_BUF_SIZE);
-        let b = match nvs.get_blob(CONFIG_NAME, &mut nvsbuf) {
-            Err(e) => {
-                error!("Nvs read error {e:?}");
-                return None;
-            }
-            Ok(Some(b)) => b,
-            _ => {
-                error!("Nvs key not found");
-                return None;
-            }
-        };
-        info!("Got {sz} bytes from nvs. Parsing config...", sz = b.len());
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct MyConfig {
+    pub settings: DeviceSettings,
+    pub mqtt_discovery: bool,
+    pub admin_token_hash: Option<[u8; 32]>,
+}
 
-        let crc = Crc::<u32>::new(&CRC_32_ISCSI);
-        let digest = crc.digest();
-        match postcard::from_bytes_crc32::<MyConfig>(b, digest) {
-            Ok(c) => {
-                info!("Successfully parsed config from nvs.");
-                Some(c)
-            }
-            Err(e) => {
-                error!("Cannot parse config from nvs: {e:?}");
-                None
-            }
+fn read_config<T: serde::de::DeserializeOwned>(nvs: &nvs::EspNvs<nvs::NvsDefault>, key: &str) -> Option<T> {
+    let mut buffer = [0; NVS_BUF_SIZE];
+    let bytes = match nvs.get_blob(key, &mut buffer) {
+        Ok(bytes) => bytes?,
+        Err(error) => {
+            warn!("Could not read settings in {key}: {error}");
+            return None;
         }
+    };
+    let crc = Crc::<u32>::new(&CRC_32_ISCSI);
+    match postcard::from_bytes_crc32(bytes, crc.digest()) {
+        Ok(value) => Some(value),
+        Err(error) => {
+            warn!("Could not decode settings in {key}: {error}");
+            None
+        }
+    }
+}
+
+impl MyConfig {
+    pub fn from_nvs(nvs: &nvs::EspNvs<nvs::NvsDefault>) -> Option<Self> {
+        // Keep the original value untouched so the previous OTA slot can still boot.
+        read_config(nvs, CONFIG_NAME).or_else(|| {
+            let settings = read_config(nvs, LEGACY_CONFIG_NAME)?;
+            Some(Self {
+                settings,
+                ..Self::default()
+            })
+        })
+    }
+
+    pub fn reset_nvs(nvs: &mut nvs::EspNvs<nvs::NvsDefault>) -> AppResult<Self> {
+        let config = Self::default();
+        config.to_nvs(nvs)?;
+        nvs.remove(LEGACY_CONFIG_NAME)?;
+        Ok(config)
     }
 
     pub fn to_nvs(&self, nvs: &mut nvs::EspNvs<nvs::NvsDefault>) -> AppResult<()> {

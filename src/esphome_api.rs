@@ -119,7 +119,7 @@ enum EntityStateValue {
 }
 
 pub async fn run_esphome_api(state: Arc<Pin<Box<MyState>>>) -> AppResult<()> {
-    if !state.config.read().await.esphome_enable {
+    if !state.config.read().await.settings.esphome_enable {
         info!("ESPHome API is disabled by configuration.");
         // we cannot return, otherwise tokio::select in main() will exit
         loop {
@@ -516,7 +516,7 @@ async fn build_entity_states(
     entities: &[EntityDef],
 ) -> BTreeMap<u32, EntityStateValue> {
     let latest = state.latest_data.read().await.clone();
-    let uptime = *state.uptime.read().await as f32;
+    let uptime = state.uptime() as f32;
     let meter_map = latest.as_ref().and_then(reading_to_map);
 
     let mut out = BTreeMap::new();

@@ -1,65 +1,73 @@
-// apiserver.rs
-
-use std::sync::atomic::Ordering;
+use std::{convert::Infallible, sync::atomic::Ordering::Relaxed};
 
 use anyhow::Context;
 use axum::{
     Json, Router,
-    body::Body,
+    body::{Body, Bytes},
     extract::{
-        DefaultBodyLimit, Form, State,
+        DefaultBodyLimit, Form, Request, State,
         rejection::{FormRejection, JsonRejection},
     },
-    http::{Response, StatusCode, header},
+    http::{HeaderMap, Response, StatusCode, header},
+    middleware::{self, Next},
     response::{Html, IntoResponse},
-    routing::*,
+    routing::{get, post},
 };
-pub use axum_macros::debug_handler;
-use embedded_svc::http::client::Client as HttpClient;
-use esp_idf_svc::http::client::Configuration as HttpConfiguration;
+use embedded_svc::ota::SlotState;
+use http_body_util::BodyExt;
+use hyper::server::conn::http1;
+use hyper_util::{
+    rt::{TokioIo, TokioTimer},
+    service::TowerToHyperService,
+};
+use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
+use tokio::{net::TcpListener, sync::Semaphore};
 
 use crate::*;
 
 const HTTP_BODY_LIMIT: usize = 8 * 1024;
+const MAX_CONNECTIONS: usize = 3;
+const MAX_CA_PEM_BYTES: usize = 4096;
+const MAX_FIRMWARE_URL_BYTES: usize = 512;
+const HEADER_TIMEOUT: Duration = Duration::from_secs(10);
+const BODY_TIMEOUT: Duration = Duration::from_secs(20);
+const CONNECTION_TIMEOUT: Duration = Duration::from_secs(240);
 const REBOOT_DELAY: Duration = Duration::from_secs(2);
+static CONNECTIONS: Semaphore = Semaphore::const_new(MAX_CONNECTIONS);
+static LIVE_LOG_READER: Semaphore = Semaphore::const_new(1);
 
+type SharedState = Arc<Pin<Box<MyState>>>;
 type ApiResult<T> = Result<T, ApiError>;
 
 #[derive(Debug, thiserror::Error)]
 enum ApiError {
-    #[error("{0}")]
-    BadRequest(String),
-    #[error("{0}")]
-    BadGateway(String),
+    #[error("{1}")]
+    Request(StatusCode, String),
     #[error(transparent)]
     Internal(#[from] anyhow::Error),
 }
 
 impl ApiError {
     fn bad_request(message: impl Into<String>) -> Self {
-        Self::BadRequest(message.into())
-    }
-
-    fn bad_gateway(message: impl Into<String>) -> Self {
-        Self::BadGateway(message.into())
+        Self::Request(StatusCode::BAD_REQUEST, message.into())
     }
 }
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response<Body> {
-        error!("HTTP handler failed: {self:#}");
-
         let (status, message) = match self {
-            Self::BadRequest(message) => (StatusCode::BAD_REQUEST, message),
-            Self::BadGateway(message) => (StatusCode::BAD_GATEWAY, message),
-            Self::Internal(_) => (StatusCode::INTERNAL_SERVER_ERROR, "Internal server error".to_string()),
+            Self::Request(status, message) => (status, message),
+            Self::Internal(error) => {
+                error!("HTTP handler failed: {error:#}");
+                (StatusCode::INTERNAL_SERVER_ERROR, "Internal server error".into())
+            }
         };
-
         (status, Json(serde_json::json!({"ok": false, "message": message}))).into_response()
     }
 }
 
-fn schedule_reboot(state: Arc<Pin<Box<MyState>>>) {
+fn schedule_reboot(state: SharedState) {
     tokio::spawn(async move {
         sleep(REBOOT_DELAY).await;
         *state.reset.write().await = true;
@@ -67,53 +75,37 @@ fn schedule_reboot(state: Arc<Pin<Box<MyState>>>) {
 }
 
 macro_rules! static_handler {
-    ($fn_name:ident, $path:literal, $content_type:literal, $bytes:expr) => {
-        async fn $fn_name(State(state): State<Arc<Pin<Box<MyState>>>>) -> Response<Body> {
-            let cnt = state.api_cnt.fetch_add(1, Ordering::Relaxed);
-            info!("#{cnt} {}", $path);
-
+    ($name:ident, $content_type:literal, $file:literal) => {
+        async fn $name() -> impl IntoResponse {
             (
-                StatusCode::OK,
                 [
                     (header::CONTENT_TYPE, $content_type),
                     (header::CONTENT_ENCODING, "gzip"),
                 ],
-                $bytes.to_vec(),
+                Bytes::from_static(include_bytes!(concat!(env!("OUT_DIR"), "/", $file))),
             )
-                .into_response()
         }
     };
 }
 
-static_handler!(
-    get_favicon,
-    "/favicon.ico",
-    "image/vnd.microsoft.icon",
-    include_bytes!(concat!(env!("OUT_DIR"), "/favicon.ico.gz"))
-);
-static_handler!(
-    get_form_js,
-    "/form.js",
-    "text/javascript; charset=utf-8",
-    include_bytes!(concat!(env!("OUT_DIR"), "/form.js.gz"))
-);
-static_handler!(
-    get_index_css,
-    "/index.css",
-    "text/css; charset=utf-8",
-    include_bytes!(concat!(env!("OUT_DIR"), "/index.css.gz"))
-);
+static_handler!(get_favicon, "image/vnd.microsoft.icon", "favicon.ico.gz");
+static_handler!(get_form_js, "text/javascript; charset=utf-8", "form.js.gz");
+static_handler!(get_index_css, "text/css; charset=utf-8", "index.css.gz");
 
-pub async fn run_api_server(state: Arc<Pin<Box<MyState>>>) -> AppResult<()> {
-    loop {
-        if *state.net_up.read().await {
-            break;
+pub async fn run_api_server(state: SharedState) -> AppResult<()> {
+    let pending = EspOta::new()?.get_running_slot()?.state == SlotState::Unverified;
+    let wait = async {
+        while !*state.net_up.read().await {
+            sleep(Duration::from_millis(250)).await;
         }
-        sleep(Duration::from_secs(5)).await;
+    };
+    if pending {
+        Box::pin(timeout(Duration::from_secs(90), wait)).await.map_err(|_| {
+            AppError::Message("New firmware did not bring up the network before its rollback deadline".into())
+        })?;
+    } else {
+        wait.await;
     }
-
-    let listen = format!("0.0.0.0:{}", HTTP_API_PORT);
-    let addr = listen.parse::<net::SocketAddr>()?;
 
     let app = Router::new()
         .route("/", get(get_index))
@@ -121,188 +113,338 @@ pub async fn run_api_server(state: Arc<Pin<Box<MyState>>>) -> AppResult<()> {
         .route("/form.js", get(get_form_js))
         .route("/index.css", get(get_index_css))
         .route("/uptime", get(get_uptime))
-        .route("/conf", get(get_conf).post(set_conf).options(options))
+        .route("/status", get(get_status))
+        .route("/log", get(get_log))
+        .route("/log/live", get(get_live_log))
+        .route("/conf", get(get_conf).post(set_conf))
         .route("/meter", get(get_meter))
-        .route("/reset_conf", get(reset_conf))
-        .route("/fw", post(update_fw).options(options))
+        .route("/reset_conf", post(reset_conf))
+        .route("/fw", post(update_fw))
+        .route("/fw/upload", post(upload_fw))
         .layer(DefaultBodyLimit::max(HTTP_BODY_LIMIT))
+        .layer(middleware::from_fn_with_state(state.clone(), during_update))
         .with_state(state);
-    // .layer(TraceLayer::new_for_http());
 
-    let listener = tokio::net::TcpListener::bind(&addr).await?;
-    info!("API server listening to {listen}");
-    Ok(axum::serve(listener, app.into_make_service()).await?)
+    let listener = TcpListener::bind((net::Ipv4Addr::UNSPECIFIED, HTTP_API_PORT)).await?;
+    info!("HTTP server listening on port {HTTP_API_PORT}");
+    if pending {
+        EspOta::new()?.mark_running_slot_valid()?;
+        info!("Confirmed new firmware");
+    }
+
+    let mut http = http1::Builder::new();
+    http.timer(TokioTimer::new())
+        .header_read_timeout(HEADER_TIMEOUT)
+        .max_buf_size(8192)
+        .keep_alive(false);
+    loop {
+        let permit = CONNECTIONS
+            .acquire()
+            .await
+            .map_err(|error| AppError::Message(error.to_string()))?;
+        let (stream, _) = match listener.accept().await {
+            Ok(connection) => connection,
+            Err(error) => {
+                warn!("HTTP accept failed: {error}");
+                sleep(Duration::from_secs(1)).await;
+                continue;
+            }
+        };
+        let (http, app) = (http.clone(), app.clone());
+        tokio::spawn(async move {
+            let _permit = permit;
+            let connection = http.serve_connection(TokioIo::new(stream), TowerToHyperService::new(app));
+            let _ = Box::pin(timeout(CONNECTION_TIMEOUT, connection)).await;
+        });
+    }
 }
 
-pub async fn options(State(state): State<Arc<Pin<Box<MyState>>>>) -> Response<Body> {
-    let cnt = state.api_cnt.fetch_add(1, Ordering::Relaxed);
-    info!("#{cnt} options()");
-
-    (
-        StatusCode::OK,
-        [
-            (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*"),
-            (header::ACCESS_CONTROL_ALLOW_METHODS, "get,post"),
-            (header::ACCESS_CONTROL_ALLOW_HEADERS, "content-type"),
-        ],
-    )
-        .into_response()
+async fn during_update(State(state): State<SharedState>, request: Request, next: Next) -> Response<Body> {
+    if state.updating.load(Relaxed) && !matches!(request.uri().path(), "/status" | "/log" | "/log/live") {
+        return ApiError::Request(StatusCode::SERVICE_UNAVAILABLE, "Firmware update in progress".into())
+            .into_response();
+    }
+    Box::pin(next.run(request)).await
 }
 
-async fn get_index(State(state): State<Arc<Pin<Box<MyState>>>>) -> ApiResult<Response<Body>> {
-    let cnt = state.api_cnt.fetch_add(1, Ordering::Relaxed);
-    info!("#{cnt} get_index()");
-
-    let ota_slot = state.ota_slot.clone();
-    let config = state.config.read().await.clone();
-    let value_tuple: (&str, &dyn Any) = ("ota_slot", &ota_slot);
-    let index = config
+async fn get_index(State(state): State<SharedState>) -> ApiResult<Response<Body>> {
+    let value_tuple: (&str, &dyn Any) = ("ota_slot", &state.ota_slot);
+    let template = DeviceSettings {
+        wifi_ssid: String::new(),
+        ..DeviceSettings::default()
+    };
+    let index = template
         .render_with_values(&value_tuple)
-        .context("could not render index template")?;
-    Ok((StatusCode::OK, Html(index)).into_response())
+        .context("Could not render index")?;
+    Ok(([(header::CACHE_CONTROL, "no-store")], Html(index)).into_response())
 }
 
-pub async fn get_uptime(State(state): State<Arc<Pin<Box<MyState>>>>) -> (StatusCode, Json<Uptime>) {
-    let cnt = state.api_cnt.fetch_add(1, Ordering::Relaxed);
-    info!("#{cnt} get_uptime()");
-
-    let uptime = *state.uptime.read().await;
-    (StatusCode::OK, Json(Uptime { uptime }))
+pub async fn get_uptime(State(state): State<SharedState>) -> Json<Uptime> {
+    Json(Uptime { uptime: state.uptime() })
 }
 
-pub async fn get_conf(State(state): State<Arc<Pin<Box<MyState>>>>) -> Response<Body> {
-    let cnt = state.api_cnt.fetch_add(1, Ordering::Relaxed);
-    info!("#{cnt} get_conf()");
-
+async fn get_status(State(state): State<SharedState>) -> impl IntoResponse {
+    let wifi_rssi_dbm = *state.wifi_rssi_dbm.read().await;
+    let meter = state.meter_reception.read().await.as_ref().map(
+        |sample| serde_json::json!({"rssi_dbm": sample.rssi_dbm, "age_s": sample.received_at.elapsed().as_secs()}),
+    );
+    let admin_token_set = state.config.read().await.admin_token_hash.is_some();
     (
-        StatusCode::OK,
+        [(header::CACHE_CONTROL, "no-store")],
         Json(serde_json::json!({
-            "ok": true,
-            "config": state.config.read().await.clone(),
+            "wifi_rssi_dbm": wifi_rssi_dbm,
+            "wmbus": meter,
+            "setup": state.ap_mode,
+            "admin_token_set": admin_token_set,
+            "updating": state.updating.load(Relaxed),
+            "uptime_s": state.uptime(),
+            "radio_restarts": state.radio_restarts.load(Relaxed),
+            "reset_reason": unsafe { esp_idf_sys::esp_reset_reason() },
+            "heap_free": unsafe { esp_idf_sys::esp_get_free_heap_size() },
+            "heap_low_water": unsafe { esp_idf_sys::esp_get_minimum_free_heap_size() },
         })),
     )
-        .into_response()
 }
 
-pub async fn get_meter(State(state): State<Arc<Pin<Box<MyState>>>>) -> Response<Body> {
-    let cnt = state.api_cnt.fetch_add(1, Ordering::Relaxed);
-    info!("#{cnt} get_meter()");
+async fn get_log(State(state): State<SharedState>, headers: HeaderMap) -> ApiResult<impl IntoResponse> {
+    require_admin(&state.config.read().await.admin_token_hash, &headers)?;
+    Ok((log_headers(), logging::snapshot()))
+}
 
-    match &*state.latest_data.read().await {
-        Some(reading) => (StatusCode::OK, Json(reading.clone())).into_response(),
-        None => (StatusCode::OK, Json(serde_json::json!({"status": "no reading"}))).into_response(),
+async fn get_live_log(State(state): State<SharedState>, headers: HeaderMap) -> ApiResult<impl IntoResponse> {
+    require_admin(&state.config.read().await.admin_token_hash, &headers)?;
+    let permit = LIVE_LOG_READER
+        .try_acquire()
+        .map_err(|_| ApiError::Request(StatusCode::CONFLICT, "A live log reader is already connected".into()))?;
+    let stream = futures_util::stream::unfold((permit, 0), |(permit, mut position)| async move {
+        loop {
+            if let Some(bytes) = logging::read(&mut position, 1024) {
+                return Some((Ok::<_, Infallible>(Bytes::from(bytes)), (permit, position)));
+            }
+            sleep(Duration::from_millis(250)).await;
+        }
+    });
+    Ok((log_headers(), Body::from_stream(stream)))
+}
+
+fn log_headers() -> [(header::HeaderName, &'static str); 2] {
+    [
+        (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
+        (header::CACHE_CONTROL, "no-store"),
+    ]
+}
+
+async fn get_conf(State(state): State<SharedState>, headers: HeaderMap) -> ApiResult<impl IntoResponse> {
+    let config = state.config.read().await;
+    if !state.ap_mode || config.admin_token_hash.is_some() {
+        require_admin(&config.admin_token_hash, &headers)?;
     }
+    let mut redacted = serde_json::to_value(&config.settings).context("Could not serialize settings")?;
+    if let Some(fields) = redacted.as_object_mut() {
+        for secret in ["wifi_pass", "meter_key", "mqtt_url"] {
+            fields.remove(secret);
+        }
+        fields.insert("mqtt_discovery".into(), config.mqtt_discovery.into());
+    }
+    Ok((
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(serde_json::json!({
+            "ok": true, "config": redacted,
+            "wifi_password_set": !config.settings.wifi_pass.is_empty(),
+            "meter_key_set": !config.settings.meter_key.is_empty(),
+            "mqtt_url_set": !config.settings.mqtt_url.is_empty(),
+            "enroll": config.admin_token_hash.is_none(),
+        })),
+    ))
+}
+
+pub async fn get_meter(State(state): State<SharedState>) -> Response<Body> {
+    match &*state.latest_data.read().await {
+        Some(reading) => Json(reading.clone()).into_response(),
+        None => Json(serde_json::json!({"status": "no reading"})).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct SettingsRequest {
+    #[serde(flatten)]
+    settings: DeviceSettings,
+    #[serde(default)]
+    mqtt_discovery: bool,
+    #[serde(default)]
+    admin_token: String,
+    #[serde(default)]
+    clear_wifi_pass: bool,
+    #[serde(default)]
+    clear_meter_key: bool,
+}
+
+fn token_hash(token: &str) -> [u8; 32] {
+    Sha256::digest(token.as_bytes()).into()
+}
+
+fn require_admin(expected: &Option<[u8; 32]>, headers: &HeaderMap) -> ApiResult<()> {
+    let token = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|header| header.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "));
+    if expected
+        .as_ref()
+        .zip(token)
+        .is_some_and(|(expected, token)| bool::from(expected.ct_eq(&token_hash(token))))
+    {
+        return Ok(());
+    }
+    let message = if expected.is_none() {
+        "Use the BOOT button to enter the setup network and set an admin token"
+    } else {
+        "A valid admin token is required"
+    };
+    Err(ApiError::Request(StatusCode::UNAUTHORIZED, message.into()))
 }
 
 async fn set_conf(
-    State(state): State<Arc<Pin<Box<MyState>>>>,
-    config_payload: Result<Json<MyConfig>, JsonRejection>,
-) -> ApiResult<Response<Body>> {
-    let cnt = state.api_cnt.fetch_add(1, Ordering::Relaxed);
-    info!("#{cnt} set_conf()");
-
-    let Json(mut config) =
-        config_payload.map_err(|error| ApiError::bad_request(format!("Invalid config JSON: {error}")))?;
-
-    if config.v4mask > 30 {
-        return Err(ApiError::bad_request("IPv4 mask error: bits must be between 0..30"));
-    }
-
-    if !config.wifi_wpa2ent {
-        // Username is only used for WPA2 Enterprise.
-        config.wifi_username.clear();
-    }
-
-    if config.v4dhcp {
-        // clear out these if we are using DHCP
-        config.v4addr = net::Ipv4Addr::new(0, 0, 0, 0);
-        config.v4mask = 0;
-        config.v4gw = net::Ipv4Addr::new(0, 0, 0, 0);
-        config.dns1 = net::Ipv4Addr::new(0, 0, 0, 0);
-        config.dns2 = net::Ipv4Addr::new(0, 0, 0, 0);
-    }
-
-    info!("Saving new config to nvs...");
-    Box::pin(save_conf(state, config)).await
-}
-
-async fn reset_conf(State(state): State<Arc<Pin<Box<MyState>>>>) -> ApiResult<Response<Body>> {
-    let cnt = state.api_cnt.fetch_add(1, Ordering::Relaxed);
-    info!("#{cnt} reset_conf()");
-
-    info!("Saving  default config to nvs...");
-    Box::pin(save_conf(state, MyConfig::default())).await
-}
-
-async fn save_conf(state: Arc<Pin<Box<MyState>>>, config: MyConfig) -> ApiResult<Response<Body>> {
+    State(state): State<SharedState>,
+    headers: HeaderMap,
+    payload: Result<Json<SettingsRequest>, JsonRejection>,
+) -> ApiResult<impl IntoResponse> {
+    let Json(request) =
+        payload.map_err(|error| ApiError::bad_request(format!("Invalid settings JSON: {}", error.status())))?;
+    let mut settings = request.settings;
     let mut nvs = state.nvs.write().await;
-    config.to_nvs(&mut nvs).context("could not save configuration to NVS")?;
+    let mut current = state.config.write().await;
+    if !state.ap_mode || current.admin_token_hash.is_some() {
+        require_admin(&current.admin_token_hash, &headers)?;
+    }
+    let mut admin_token_hash = current.admin_token_hash;
+    if !request.admin_token.is_empty() || admin_token_hash.is_none() {
+        let token = request.admin_token;
+        if !(16..=128).contains(&token.len()) || !token.bytes().all(|byte| byte.is_ascii_graphic()) {
+            return Err(ApiError::bad_request(
+                "Use an admin token of 16 to 128 characters without spaces",
+            ));
+        }
+        admin_token_hash = Some(token_hash(&token));
+    }
+
+    if request.clear_wifi_pass {
+        settings.wifi_pass.clear();
+    } else if settings.wifi_pass.is_empty() {
+        settings.wifi_pass.clone_from(&current.settings.wifi_pass);
+    }
+    if request.clear_meter_key {
+        settings.meter_key.clear();
+    } else if settings.meter_key.is_empty() {
+        settings.meter_key.clone_from(&current.settings.meter_key);
+    }
+    if settings.mqtt_url.is_empty() {
+        settings.mqtt_url.clone_from(&current.settings.mqtt_url);
+    }
+    if settings.v4mask > 30 {
+        return Err(ApiError::bad_request("IPv4 mask bits must be between 0 and 30"));
+    }
+    if !settings.wifi_wpa2ent {
+        settings.wifi_username.clear();
+    }
+    if settings.v4dhcp {
+        settings.v4addr = net::Ipv4Addr::UNSPECIFIED;
+        settings.v4mask = 0;
+        settings.v4gw = net::Ipv4Addr::UNSPECIFIED;
+        settings.dns1 = net::Ipv4Addr::UNSPECIFIED;
+        settings.dns2 = net::Ipv4Addr::UNSPECIFIED;
+    }
+
+    let config = MyConfig {
+        settings,
+        mqtt_discovery: request.mqtt_discovery,
+        admin_token_hash,
+    };
+    config.to_nvs(&mut nvs).context("Could not save settings")?;
+    *current = config;
+    drop(current);
     drop(nvs);
-
-    info!("Config saved to nvs. Resetting soon...");
     schedule_reboot(state);
-    Ok((
-        StatusCode::OK,
-        Json(serde_json::json!({"ok": true, "message": "Config saved, rebooting"})),
-    )
-        .into_response())
+    Ok(Json(
+        serde_json::json!({"ok": true, "message": "Settings saved, rebooting"}),
+    ))
 }
+
+async fn reset_conf(State(state): State<SharedState>, headers: HeaderMap) -> ApiResult<impl IntoResponse> {
+    let mut nvs = state.nvs.write().await;
+    let mut current = state.config.write().await;
+    require_admin(&current.admin_token_hash, &headers)?;
+    let config = MyConfig::reset_nvs(&mut nvs).context("Could not reset settings")?;
+    *current = config;
+    drop(current);
+    drop(nvs);
+    schedule_reboot(state);
+    Ok(Json(
+        serde_json::json!({"ok": true, "message": "Settings reset, rebooting"}),
+    ))
+}
+
 async fn update_fw(
-    State(state): State<Arc<Pin<Box<MyState>>>>,
-    fw_update: Result<Form<UpdateFirmware>, FormRejection>,
+    State(state): State<SharedState>,
+    headers: HeaderMap,
+    payload: Result<Form<UpdateFirmware>, FormRejection>,
 ) -> ApiResult<Response<Body>> {
-    let cnt = state.api_cnt.fetch_add(1, Ordering::Relaxed);
-    info!("#{cnt} update_fw()");
-
-    let Form(fw_update) =
-        fw_update.map_err(|error| ApiError::bad_request(format!("Invalid firmware request: {error}")))?;
-    info!("Firmware update: \n{fw_update:#?}");
-    if !fw_update.url.starts_with("http://") {
-        return Err(ApiError::bad_request("Firmware URL must start with http://"));
+    require_admin(&state.config.read().await.admin_token_hash, &headers)?;
+    let Form(request) =
+        payload.map_err(|error| ApiError::bad_request(format!("Invalid firmware URL form: {}", error.status())))?;
+    let url = request.url.trim();
+    let ca_pem = request.ca_pem.trim();
+    let https = url.starts_with("https://");
+    if url.len() > MAX_FIRMWARE_URL_BYTES || !https && !url.starts_with("http://") {
+        return Err(ApiError::bad_request(
+            "Use an HTTP(S) firmware URL of at most 512 bytes",
+        ));
     }
-
-    let client_config = HttpConfiguration::default();
-
-    let mut ota = EspOta::new().context("could not acquire OTA service")?;
-    let connection = EspHttpConnection::new(&client_config).context("could not create firmware HTTP connection")?;
-    let mut client = HttpClient::wrap(connection);
-    let req = client
-        .get(fw_update.url.as_str())
-        .map_err(|error| ApiError::bad_request(format!("Invalid firmware URL: {error}")))?;
-    let resp = req
-        .submit()
-        .map_err(|error| ApiError::bad_gateway(format!("Firmware download failed: {error}")))?;
-    if resp.status() != 200 {
-        return Err(ApiError::bad_gateway(format!(
-            "Firmware download failed: HTTP {}",
-            resp.status()
-        )));
+    if !ca_pem.is_empty()
+        && (!https
+            || ca_pem.len() > MAX_CA_PEM_BYTES
+            || !ca_pem.starts_with("-----BEGIN CERTIFICATE-----")
+            || !ca_pem.ends_with("-----END CERTIFICATE-----"))
+    {
+        return Err(ApiError::bad_request(
+            "Use HTTPS and a PEM CA certificate of at most 4096 bytes",
+        ));
     }
-
-    let mut update = ota.initiate_update().context("could not initiate OTA update")?;
-    let mut buffer = Vec::new();
-    buffer
-        .try_reserve_exact(8192)
-        .context("could not allocate OTA transfer buffer")?;
-    buffer.resize(8192, 0_u8);
-
-    io::utils::copy(resp, &mut update, &mut buffer).map_err(|error| match error {
-        io::utils::CopyError::Read(error) => {
-            ApiError::bad_gateway(format!("Firmware download failed while reading: {error}"))
-        }
-        io::utils::CopyError::Write(error) => {
-            ApiError::Internal(anyhow::anyhow!("firmware flash write failed: {error}"))
-        }
-    })?;
-    update.complete().context("firmware validation or activation failed")?;
-
-    info!("Update done. Restarting soon...");
-    schedule_reboot(state);
-
-    Ok((
-        StatusCode::OK,
-        Json(serde_json::json!({"ok": true, "message": "Firmware updated, rebooting"})),
-    )
-        .into_response())
+    let result = ota::download(state, url.to_owned(), ca_pem.to_owned()).map_err(update_conflict)?;
+    Box::pin(update_result(result)).await
 }
-// EOF
+
+async fn upload_fw(State(state): State<SharedState>, request: Request) -> ApiResult<Response<Body>> {
+    require_admin(&state.config.read().await.admin_token_hash, request.headers())?;
+    let (writer, result) = ota::upload(state).map_err(update_conflict)?;
+    let mut body = request.into_body();
+    loop {
+        match Box::pin(timeout(BODY_TIMEOUT, body.frame())).await {
+            Ok(Some(Ok(frame))) => {
+                if let Ok(bytes) = frame.into_data()
+                    && writer.send(Some(Bytes::copy_from_slice(&bytes))).await.is_err()
+                {
+                    break;
+                }
+            }
+            Ok(None) => {
+                let _ = writer.send(None).await;
+                break;
+            }
+            _ => break,
+        }
+    }
+    drop(writer);
+    Box::pin(update_result(result)).await
+}
+
+fn update_conflict(error: anyhow::Error) -> ApiError {
+    ApiError::Request(StatusCode::CONFLICT, error.to_string())
+}
+
+async fn update_result(result: ota::Outcome) -> ApiResult<Response<Body>> {
+    result
+        .await
+        .context("Update worker did not report a result")?
+        .map_err(|error| ApiError::bad_request(format!("{error:#}")))?;
+    Ok(Json(serde_json::json!({"ok": true, "message": "Firmware updated, rebooting"})).into_response())
+}

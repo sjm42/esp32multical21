@@ -1,5 +1,7 @@
 // measure.rs — Radio reception + wMBus data pipeline
 
+use std::time::Instant;
+
 use crate::*;
 
 // Radio watchdog timeout: restart if no packet in set time
@@ -15,18 +17,13 @@ pub async fn read_meter(state: Arc<Pin<Box<MyState>>>, mut radio: Cc1101Radio<'_
     info!("Network is up.");
 
     // Parse meter config
-    let (meter_id, meter_key) = {
+    let meter = {
         let config = state.config.read().await;
-        match (config.meter_id_bytes(), config.meter_key_bytes()) {
-            (Some(id), Some(key)) => (id, key),
-            _ => {
-                warn!("No valid meter_id and/or meter_key configured.");
-                error!("Now we are doing nothing useful. Radio is idle.");
-                loop {
-                    sleep(Duration::from_secs(3600)).await;
-                }
-            }
-        }
+        config.settings.meter_id_bytes().zip(config.settings.meter_key_bytes())
+    };
+    let Some((meter_id, meter_key)) = meter else {
+        warn!("Radio idle until a valid meter ID and key are configured");
+        return std::future::pending().await;
     };
 
     info!(
@@ -39,12 +36,14 @@ pub async fn read_meter(state: Arc<Pin<Box<MyState>>>, mut radio: Cc1101Radio<'_
     info!("Waiting for wMBus packets...");
     loop {
         match radio.wait_for_packet(RADIO_WAIT_SECS).await? {
-            Some(payload) => {
+            Some((payload, rssi_dbm)) => {
+                let received_at = Instant::now();
                 info!("Got wMBus packet ({} bytes), parsing...", payload.len());
                 match parse_frame(&payload, &meter_id, &meter_key) {
                     Some(reading) => {
                         info!("Meter reading: {:?}", reading);
                         *state.latest_data.write().await = Some(reading);
+                        *state.meter_reception.write().await = Some(MeterReception { rssi_dbm, received_at });
                         *state.data_updated.write().await = true;
                         // The next packet will not come very soon, so we can sleep here safely
                         state.led_on().await?;
@@ -60,6 +59,7 @@ pub async fn read_meter(state: Arc<Pin<Box<MyState>>>, mut radio: Cc1101Radio<'_
                 // Watchdog timeout, restart radio
                 warn!("No packets received in {RADIO_WAIT_SECS} s, restarting radio...");
                 radio.restart_radio()?;
+                state.radio_restarts.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             }
         }
     }

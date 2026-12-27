@@ -11,15 +11,12 @@ Runs on Tokio async runtime on top of FreeRTOS.
 
 ## Web UI
 
-![Web UI screenshot 1](images/screenshot-1.png)
+The front page shows the current meter reading, station Wi-Fi RSSI, and the wMBus RSSI and age of the last
+successfully decoded reading from the configured meter. Unlock Administration with your token to change settings,
+update firmware, or open the live log.
 
-![Web UI screenshot 2](images/screenshot-2.png)
-
-![Web UI screenshot 3](images/screenshot-3.png)
-
-The HTML is rendered from Askama templates in `templates/`. Static assets live in `static/` and are gzip-compressed
-at build time by `build.rs`, then embedded into the firmware image and served with `Content-Encoding: gzip` to reduce
-flash usage.
+Askama renders the HTML from `templates/`. `build.rs` compresses the files in `static/` and embeds them in the
+firmware so the device can serve them with `Content-Encoding: gzip`.
 
 ## Hardware
 
@@ -58,6 +55,16 @@ The CC1101 is configured for wMBus C1 mode: 868.949708 MHz, 2-FSK modulation, sy
 the RX FIFO reaches threshold, after which firmware reads the packet and validates sync bytes.
 
 ## Building & Flashing
+
+### Upgrade to 1.9.0
+
+USB-flash once with `./flash_c3` or `./flash_wroom32` to install the rollback-enabled bootloader. The flash helpers
+write the firmware and the existing partition table, clear `otadata` to reset slot selection, and preserve the
+separate NVS settings partition.
+
+The firmware loads your existing Wi-Fi, meter, MQTT, and ESPHome settings. If you have yet to set an admin token,
+briefly press BOOT after flashing, open the [setup access point](#ap-mode-recovery--local-setup), and save a token.
+Leave saved credentials blank in the form to keep their current values.
 
 ### Docker Build and Flash (no local Rust required)
 
@@ -121,13 +128,8 @@ cargo install --locked espflash cargo-espflash ldproxy
 
 ### ESP-IDF Version Compatibility
 
-The project is currently built against ESP-IDF `v5.5.4`, configured in `.cargo/config.toml`. This is the newest
-ESP-IDF 5.x release line supported by the published Rust ESP-IDF crates used here (`esp-idf-sys`, `esp-idf-hal`,
-and `esp-idf-svc`).
-
-ESP-IDF 6.x has been released upstream, but Rust crate support for it is still present only in unreleased upstream
-changes as of May 2026. Do not change `ESP_IDF_VERSION` to a 6.x release without also validating an updated Rust
-ESP-IDF crate stack on both ESP32-C3 and ESP-WROOM-32.
+The firmware builds against ESP-IDF `v6.1.1`. Both targets use `espidf_picolibc` to match ESP-IDF's C library.
+The Rust bindings are `esp-idf-sys` `0.39.0`, `esp-idf-hal` `0.48.0`, and `esp-idf-svc` `0.54.2`.
 
 ### Dependency Maintenance
 
@@ -139,11 +141,10 @@ cargo outdated --workspace
 cargo update --dry-run --verbose
 ```
 
-As of 2026-06-12, all direct dependencies in `Cargo.toml` are current within the declared compatibility ranges,
-and `cargo update --dry-run --verbose` reports no lockfile updates. The only reported newer crate is transitive:
-`matchit` is locked at `0.8.4` via `axum 0.8.9`, while `0.8.6` exists. There is no direct manifest change for that
-without an upstream `axum` dependency update or an explicit patch/override, which should be avoided unless needed
-for a concrete bug fix.
+`libc` is pinned to `0.2.191`. The next `libc` release removed `flock` on ESP-IDF, and `esp-idf-sys` `0.39.0`
+still tests for it. Remove the pin once [the upstream fix](https://github.com/esp-rs/esp-idf/issues/673) ships in an
+`esp-idf-sys` release, and build both boards. Axum currently requires `matchit` `0.8.4`. To refresh ESP-IDF managed
+components, regenerate `components_esp32.lock` and `components_esp32c3.lock`.
 
 ### Utility Scripts
 
@@ -166,9 +167,8 @@ The repository provides hardware-specific helpers:
 ## Configuration
 
 Device configuration is persisted in NVS (Non-Volatile Storage) as a single Postcard-serialized blob
-with CRC-32 integrity checking (`CRC_32_ISCSI`), stored under key `cfg`.
-The serialized config blob is limited to 256 bytes.
-If the NVS entry is missing or fails CRC/deserialization checks, defaults are written automatically on boot.
+with CRC-32 integrity checking under key `cfg_v2`. The firmware can read settings from the previous format and
+leaves that copy available to the previous OTA slot. An erased board starts with defaults.
 
 | Parameter        | Description                           | Default                  |
 |------------------|---------------------------------------|--------------------------|
@@ -183,15 +183,17 @@ If the NVS entry is missing or fails CRC/deserialization checks, defaults are wr
 | `dns1`/`dns2`    | DNS servers                           | 0.0.0.0                  |
 | `esphome_enable` | Enable ESPHome native API listener    | false                    |
 | `mqtt_enable`    | Enable MQTT publishing                | false                    |
+| `mqtt_discovery` | Publish Home Assistant discovery      | false                    |
 | `mqtt_url`       | MQTT broker URL                       | `mqtt://mqtt.local:1883` |
 | `mqtt_topic`     | MQTT topic prefix                     | `watermeter`             |
 | `meter_id`       | Target meter serial (8 hex chars)     | (empty)                  |
 | `meter_key`      | AES-128 decryption key (32 hex chars) | (empty)                  |
 
-Configuration can be changed through the web UI at `http://<device-ip>/` in station mode,
-or at `http://10.42.42.1/` in AP mode, or via `POST /conf` with a JSON body.
-Changes take effect after an automatic reboot.
-`POST /conf` and `GET /reset_conf` return JSON in the form `{"ok": <bool>, "message": "<text>"}`.
+For first-time setup, briefly press BOOT, join `esp32multical21`, and open `http://10.42.42.1/`. Choose an admin
+token of at least 16 characters, enter your settings, and save. The board reboots into station mode. Use the same
+token to unlock administration at `http://<device-ip>/` or on the setup network. Saved secrets are omitted when
+reading settings. Use the clear checkboxes to remove a saved Wi-Fi password or meter key. The admin interface uses
+plain HTTP, so use it on a trusted network.
 
 Environment variables `WIFI_SSID` and `WIFI_PASS` provide build-time defaults.
 
@@ -222,81 +224,57 @@ native API are disabled.
 
 ## Home Assistant integration via MQTT
 
-Setup your MQTT broker first.
-
-To your main config `configuration.yaml` you probably want to add:
-
-```
-mqtt: !include_dir_list mqtt
-```
-
-Add this to your `mqtt` subdirectory, as `watermeter.yaml` or whatever filename you like:
-
-```
-sensor:
-  - name: "Water Meter Usage"
-    unique_id: "water_total"
-    state_topic: "watermeter/meter"
-    unit_of_measurement: "m³"
-    value_template: "{{ value_json.total_m3 }}"
-    device_class: water
-    state_class: total_increasing
-  - name: "Water Meter Month Start"
-    unique_id: "water_month_start"
-    state_topic: "watermeter/meter"
-    unit_of_measurement: "m³"
-    value_template: "{{ value_json.month_start_m3 }}"
-    device_class: water
-    state_class: measurement
-  - name: "Water Meter Room Temperature"
-    unique_id: "water_temp_room"
-    state_topic: "watermeter/meter"
-    value_template: "{{ value_json.ambient_temp }}"
-    unit_of_measurement: "°C"
-  - name: "Water Meter Water Temperature"
-    unique_id: "water_temp_water"
-    state_topic: "watermeter/meter"
-    value_template: "{{ value_json.flow_temp }}"
-    unit_of_measurement: "°C"
-  - name: "Water Meter uptime"
-    unique_id: "water_uptime"
-    state_topic: "watermeter/uptime"
-    value_template: "{{ value_json.uptime }}"
-    unit_of_measurement: "s"
-```
+Set the MQTT broker URL and enable **MQTT enabled** and **Home Assistant MQTT discovery** in Settings. Home
+Assistant's MQTT integration can then discover total water usage, the month-start reading, water and ambient
+temperatures, and uptime. Use a distinct MQTT topic prefix for each board sharing a broker. Leaving discovery off
+avoids duplicate entities when using the ESPHome integration for the same board.
 
 ## HTTP API
 
-Served by Axum on port 80.
-The same API is available in AP mode at `http://10.42.42.1/`.
+Axum serves the UI and API on port 80, including in AP mode. Send `Authorization: Bearer <token>` for
+administration. During first-time AP setup, `GET /conf` and `POST /conf` also work before the token is set.
+Include `admin_token` in the first settings submission.
 
-| Method | Path           | Description                                                                    |
-|--------|----------------|--------------------------------------------------------------------------------|
-| GET    | `/`            | Web configuration UI (Askama template)                                         |
-| GET    | `/favicon.ico` | Favicon, served from build-time gzip-compressed embedded asset                 |
-| GET    | `/form.js`     | Web UI JavaScript, served from build-time gzip-compressed embedded asset       |
-| GET    | `/index.css`   | Web UI stylesheet, served from build-time gzip-compressed embedded asset       |
-| GET    | `/uptime`      | `{"uptime": <seconds>}`                                                        |
-| GET    | `/conf`        | `{"ok": true, "config": {...}}`                                                |
-| POST   | `/conf`        | Save config and reboot. JSON response: `{"ok": <bool>, "message": "<text>"}`   |
-| GET    | `/reset_conf`  | Factory reset and reboot. JSON response: `{"ok": <bool>, "message": "<text>"}` |
-| GET    | `/meter`       | Current meter reading as JSON (or `{"status":"no reading"}` if empty)          |
-| POST   | `/fw`          | OTA firmware update (form field `url`)                                         |
-
-CORS preflight (`OPTIONS`) is implemented for `/conf` and `/fw`.
-Browsers request the static endpoints normally; the firmware replies with precompressed gzip payloads plus the
-appropriate `Content-Type` and `Content-Encoding: gzip` headers.
+| Method | Path | Purpose | Admin |
+|--------|------|---------|-------|
+| GET | `/` | Web UI | |
+| GET | `/uptime` | Uptime in seconds | |
+| GET | `/status` | Wi-Fi RSSI, last valid wMBus RSSI and age, and device status | |
+| GET | `/meter` | Last decoded reading | |
+| GET | `/conf` | Settings with secrets omitted | Yes |
+| POST | `/conf` | Save JSON settings and reboot | Yes |
+| GET | `/log` | Recent firmware log | Yes |
+| GET | `/log/live` | Recent log followed by new lines as they arrive | Yes |
+| POST | `/reset_conf` | Restore defaults and reboot | Yes |
+| POST | `/fw` | Download firmware from form field `url`, with optional HTTPS trust from `ca_pem` | Yes |
+| POST | `/fw/upload` | Write a firmware image supplied as the raw request body | Yes |
 
 ## OTA Firmware Update
 
-The flash is partitioned into two 1984 KB OTA slots (`ota_0`, `ota_1`). OTA update downloads are currently HTTP-only.
-To update:
+Use `./make_ota_image_c3` or `./make_ota_image_wroom32` to create an image and check that it fits both 1,984 KiB
+OTA slots. In Maintenance, upload the binary or enter its HTTP(S) URL. The device checks the image's chip, project,
+and version before writing to the inactive slot. MQTT pauses to free memory during the update and resumes if the
+update fails. The status and both log endpoints stay available during the update.
 
-1. Host the new firmware binary on an HTTP server
-2. POST to `/fw` with form field `url` pointing to the binary
-3. The device downloads the firmware, writes it to the inactive OTA slot, and reboots
-4. On boot, the new firmware calls `mark_running_slot_valid()`
-   — if it crashes before doing so, the bootloader automatically rolls back to the previous slot
+For HTTPS, the device verifies the hostname and expiry against the public CA bundle. If you run a local server with
+your own CA, paste its PEM certificate into **CA certificate for a private HTTPS server** for that download. The
+device clock must be synchronized for HTTPS downloads. Use an image upload from the browser when the device is
+offline in the recovery network.
+
+After the [USB bootloader upgrade](#upgrade-to-190), the firmware confirms an OTA image once the network and HTTP
+listener come up. If it restarts before confirmation, the bootloader returns to the previous image.
+
+### Live log
+
+Unlock Maintenance and select **Start live log**, or follow it from a terminal.
+
+```bash
+curl --no-buffer -H "Authorization: Bearer $TOKEN" http://esp32multical21.local/log/live
+```
+
+One live reader can connect at a time for up to four minutes. The stream starts with the latest 6 KiB of normal
+firmware and ESP-IDF logs. It ends on reboot, and the next connection starts from the new runtime's log. Panic
+output goes to serial.
 
 ### Partition Table
 
@@ -324,9 +302,8 @@ The same hostname is also sent in DHCP requests so most routers assign a named l
   - Long press: hold for about 5 seconds to factory-reset configuration and reboot
   - While held, the LED blinks; once factory reset starts, the LED stays on until reboot
   - Button GPIO is `GPIO9` on ESP32-C3 and `GPIO0` on ESP32-WROOM-32
-- **WiFi watchdog**: If initial WiFi connection fails within 30 seconds, the device reboots
-- **NTP watchdog**: If SNTP sync does not complete within about 125 seconds after WiFi, the device reboots
-- **Ping watchdog**: Every 5 minutes, pings the gateway 3 times. If all fail, reboots
+- **Wi-Fi recovery**: Association and address acquisition retry with backoff. HTTP is available once the device has an address.
+- **Time sync**: SNTP runs in the background. The wMBus signal age uses elapsed time from reception.
 - **Radio watchdog**: If no packet is received for 10 minutes, the CC1101 is reinitialized
 - **OTA rollback**: If new firmware fails to mark itself valid, the bootloader reverts to the previous slot
 
@@ -342,7 +319,7 @@ The same hostname is also sent in DHCP requests so most routers assign a named l
     - `esp-wroom-32` maps button/SPI/GDO0/LED to GPIO0/18/23/19/5/4/2
     - LED polarity is target-specific: active low on `esp32-c3`, active high on `esp-wroom-32`
 - **Release profile**: `opt-level = "z"` (size-optimized), fat LTO, single codegen unit
-- **ESP-IDF**: v5.5.4, main task stack 32 KB, system event task stack 8 KB, FreeRTOS tick rate 1 kHz
+- **ESP-IDF**: v6.1.1, main task stack 32 KB, system event task stack 8 KB, FreeRTOS tick rate 1 kHz
 - **Clippy**: `future-size-threshold = 128` to catch oversized futures
 
 ### Meter Reading Response
@@ -361,19 +338,21 @@ The same hostname is also sent in DHCP requests so most routers assign a named l
 }
 ```
 
-The web UI polls `/uptime` and `/meter` every 30 seconds and renders a live dashboard.
+The web UI polls `/uptime` and `/meter` every 30 seconds and `/status` every 10 seconds.
 
 ## MQTT
 
-When enabled, the device connects to the configured MQTT broker and publishes on new meter data (checked every 10
-seconds):
+When enabled, the device connects to the configured MQTT broker and publishes each new reading and uptime once
+per minute:
 
 - **`{topic}/uptime`** — `{"uptime": <seconds>}`
 - **`{topic}/meter`** —
   `{"total_l": <u32>, "month_start_l": <u32>, "total_m3": <f32>, "month_start_m3": <f32>, "flow_temp": <u8>, "ambient_temp": <u8>, "info_codes": <u8>, "timestamp": <i64>, "timestamp_s": <String>}`
 
 Volumes are published both in liters and cubic meters.
-MQTT uses QoS 1 for publishes; `{topic}/meter` is retained and `{topic}/uptime` is non-retained.
+MQTT uses QoS 1 and retains `{topic}/meter`. With discovery enabled, it also retains uptime, discovery messages,
+and the device availability at `{topic}/status`.
+For `mqtts://`, the device uses the public CA bundle and waits for time sync before connecting.
 The MQTT client ID is derived from the device MAC address: `esp32multical21_XXXXXXXXXXXX`.
 MQTT is disabled in AP mode.
 
@@ -424,33 +403,29 @@ NVS, and runs the normal-mode tasks below under `tokio::select!` (service tasks 
 ┌─────────────────────────────────────────────────────────────────┐
 │                    Tokio Runtime (single-threaded)               │
 │                                                                 │
-│  poll_reset()     Uptime counter, AP/factory button handler     │
+│  poll_reset()     AP/factory button handler                    │
 │  read_meter()     CC1101 RX → wMBus decrypt → meter parse       │
 │                   (disabled in AP mode)                         │
-│  run_mqtt()       Publish meter data to MQTT broker (10s check) │
+│  run_mqtt()       Publish readings and MQTT discovery           │
 │                   (disabled in AP mode)                         │
 │  run_api_server() Axum HTTP server (port 80)                    │
 │  run_esphome_api() ESPHome native API server (port 6053)         │
 │                   (disabled in AP mode)                         │
 │  run_mdns()       mDNS advertisement (esp32multical21.local)    │
 │  wifi_loop.run()  WiFi station/AP-mode manager                  │
-│  pinger()         Ping gateway every 5 min, reboot on failure   │
 └─────────────────────────────────────────────────────────────────┘
                               │
               ┌───────────────┴───────────────┐
               │  Shared State (Arc<MyState>)   │
               │  Mostly RwLock fields for      │
               │  config/wifi/meter + atomic    │
-              │  API request counter            │
+              │  status counters and flags     │
               └───────────────────────────────┘
 ```
 
-All tasks share a single `Arc<Pin<Box<MyState>>>` instance with mostly `RwLock`-protected fields;
-`api_cnt` is an atomic counter.
+Tasks share a `MyState` instance. Firmware writes run on a dedicated thread.
 
-In AP recovery mode, only `poll_reset()` (uptime and factory reset handling), `run_api_server()`, and
-`wifi_loop.run()` are started. Radio reception, MQTT, ESPHome, mDNS, and the station gateway ping watchdog are not
-run while the recovery access point is active.
+AP recovery mode runs the button handler, HTTP server, and the Wi-Fi access point.
 
 ### Source Modules
 
@@ -468,7 +443,10 @@ run while the recovery access point is active.
 | `src/multical21.rs`          | Kamstrup Multical 21 payload parser                        |
 | `src/measure.rs`             | Radio RX loop — waits for networking and parses meter frames |
 | `src/mqtt_sender.rs`         | MQTT client lifecycle and publishing                       |
-| `src/apiserver.rs`           | Axum HTTP routes, web UI, OTA updates                      |
+| `src/mqtt_discovery.rs`      | Home Assistant discovery payloads                         |
+| `src/apiserver.rs`           | Axum HTTP routes and web administration                   |
+| `src/logging.rs`             | Serial logging and the bounded live log                    |
+| `src/ota.rs`                 | Firmware validation and streaming OTA worker              |
 | `src/esphome_api.rs`         | ESPHome native API implementation                          |
 | `src/wifi.rs`                | WiFi station/AP-mode state machine                         |
 
@@ -477,7 +455,7 @@ run while the recovery access point is active.
 1. Initialize ESP-IDF (logging, eventfd VFS, system event loop)
 2. Load `MyConfig` from NVS (or save defaults if first boot)
 3. Read and clear the one-shot AP-mode boot flag from NVS
-4. Initialize OTA subsystem, mark running slot valid (prevents rollback)
+4. Read the running OTA slot
 5. Configure SPI bus and CC1101 radio, set up GPIO for reset button and onboard LED
 6. Create WiFi driver and shared `MyState`
 7. Launch the Tokio runtime

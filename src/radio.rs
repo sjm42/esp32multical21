@@ -226,8 +226,8 @@ impl<'a> Cc1101Radio<'a> {
         self.init()
     }
 
-    /// Wait for a wMBus packet. Returns `Ok(None)` on watchdog timeout.
-    pub async fn wait_for_packet(&mut self, timeout_s: u64) -> Result<Option<Vec<u8>>, Cc1101RadioError> {
+    /// Wait for a wMBus packet and its RSSI in dBm. Returns `Ok(None)` on watchdog timeout.
+    pub async fn wait_for_packet(&mut self, timeout_s: u64) -> Result<Option<(Vec<u8>, f32)>, Cc1101RadioError> {
         match Box::pin(timeout(Duration::from_secs(timeout_s), self.poll_gdo0())).await {
             Ok(packet) => Ok(Some(packet?)),
             Err(_) => {
@@ -237,7 +237,7 @@ impl<'a> Cc1101Radio<'a> {
         }
     }
 
-    async fn poll_gdo0(&mut self) -> Result<Vec<u8>, Cc1101RadioError> {
+    async fn poll_gdo0(&mut self) -> Result<(Vec<u8>, f32), Cc1101RadioError> {
         // IOCFG0=0x01 and FIFOTHR=0x01: GDO0 rises when FIFO has at least 8 bytes
         // IOCFG0=0x01 and FIFOTHR=0x0E: GDO0 rises when FIFO has at least 60 bytes
         loop {
@@ -262,6 +262,8 @@ impl<'a> Cc1101Radio<'a> {
             let mut fifo_data = vec![0u8; rx_bytes as usize];
             self.read_fifo_burst(&mut fifo_data)?;
 
+            // Sync detection latches RSSI until the CC1101 enters RX again (datasheet section 17.3).
+            let rssi_dbm = f32::from(self.read_status(CcStatus::RSSI)? as i8) / 2.0 - 74.0;
             // Restart receiver for next packet
             self.start_receiver()?;
 
@@ -283,7 +285,7 @@ impl<'a> Cc1101Radio<'a> {
 
             // Strip preamble, return L-field + payload
             info!("CC1101: Valid wMBus packet, {} bytes", payload.len());
-            return Ok(payload.to_vec());
+            return Ok((payload.to_vec(), rssi_dbm));
         }
     }
 }

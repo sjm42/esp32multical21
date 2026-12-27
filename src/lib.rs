@@ -94,6 +94,12 @@ pub struct Uptime {
 #[derive(Debug, Deserialize)]
 pub struct UpdateFirmware {
     pub url: String,
+    #[serde(default)]
+    pub ca_pem: String,
+}
+
+pub(crate) fn clock_is_set() -> bool {
+    Utc::now().year() > 2020
 }
 
 pub mod radio;
@@ -116,6 +122,10 @@ pub use measure::*;
 
 mod mqtt_sender;
 pub use mqtt_sender::*;
+mod mqtt_discovery;
+
+pub mod logging;
+mod ota;
 
 mod apiserver;
 pub use apiserver::*;
