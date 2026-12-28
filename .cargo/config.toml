@@ -5,7 +5,7 @@ target = "riscv32imc-esp-espidf"
 
 [target.xtensa-esp32-espidf]
 linker = "ldproxy"
-runner = "espflash flash --monitor --partition-table ./partitions.csv --erase-parts otadata"
+runner = "./flash_runner"
 rustflags = [
     "--cfg",
     "mio_unsupported_force_poll_poll",
@@ -19,7 +19,7 @@ rustflags = [
 
 [target.riscv32imc-esp-espidf]
 linker = "ldproxy"
-runner = "espflash flash --monitor --partition-table ./partitions.csv --erase-parts otadata"
+runner = "./flash_runner"
 rustflags = [
     "--cfg",
     "mio_unsupported_force_poll_poll",

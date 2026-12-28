@@ -1,0 +1,20 @@
+#!/bin/sh
+set -eu
+
+if [ "$#" -eq 0 ]; then
+    printf 'Usage: %s <firmware ELF> [espflash options]\n' "$0" >&2
+    exit 2
+fi
+
+firmware=$1
+shift
+bootloader="$(dirname "$firmware")/bootloader.bin"
+partitions="$(dirname "$0")/partitions.csv"
+
+if [ ! -s "$bootloader" ]; then
+    printf 'Missing ESP-IDF bootloader at %s. Build the firmware before flashing.\n' "$bootloader" >&2
+    exit 1
+fi
+
+exec espflash flash --monitor --bootloader "$bootloader" --partition-table "$partitions" \
+    --erase-parts otadata "$@" "$firmware"

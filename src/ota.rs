@@ -1,7 +1,7 @@
 //! Stream firmware to the inactive OTA slot on a dedicated thread.
 
 use std::{
-    ffi::{CStr, CString},
+    ffi::{CStr, CString, c_int, c_void},
     sync::atomic::Ordering::SeqCst,
     time::Instant,
 };
@@ -27,7 +27,8 @@ const IMAGE_HEADER_LEN: usize = size_of::<sys::esp_image_header_t>()
     + size_of::<sys::esp_image_segment_header_t>()
     + size_of::<sys::esp_app_desc_t>();
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(200);
-const WORKER_STACK_BYTES: usize = 16 * 1024;
+// The C3's HTTPS test used about 4.2 KiB at its deepest call.
+const WORKER_STACK_BYTES: usize = 8 * 1024;
 
 pub(crate) fn upload(state: Arc<Pin<Box<MyState>>>) -> anyhow::Result<(Upload, Outcome)> {
     let (writer, mut reader) = mpsc::channel(1);
@@ -37,12 +38,17 @@ pub(crate) fn upload(state: Arc<Pin<Box<MyState>>>) -> anyhow::Result<(Upload, O
     Ok((writer, result))
 }
 
-pub(crate) fn download(state: Arc<Pin<Box<MyState>>>, url: String, ca_pem: String) -> anyhow::Result<Outcome> {
+pub(crate) fn download(
+    state: Arc<Pin<Box<MyState>>>,
+    url: String,
+    ca_pem: String,
+    insecure: bool,
+) -> anyhow::Result<Outcome> {
     start(state, move || {
         let started = Instant::now();
         // Keep the store alive until after the HTTP connection is dropped.
         let ca = CaStore::load(&ca_pem)?;
-        let mut connection = open(url, ca.is_some())?;
+        let mut connection = open(url, ca.is_some(), insecure)?;
         let mut buffer = vec![0_u8; 4096];
         write(|| {
             ensure!(started.elapsed() < DOWNLOAD_TIMEOUT, "Firmware download timed out");
@@ -76,24 +82,42 @@ impl Drop for CaStore {
     }
 }
 
-fn open(mut url: String, custom_ca: bool) -> anyhow::Result<EspHttpConnection> {
+/// Accept any server certificate on one connection.
+///
+/// ESP-TLS requires verification just before it calls the `crt_bundle_attach` hook, so the hook can relax it.
+/// `CONFIG_ESP_TLS_SKIP_SERVER_CERT_VERIFY` would instead change the default for every TLS client, MQTT included.
+unsafe extern "C" fn skip_verification(conf: *mut c_void) -> sys::esp_err_t {
+    unsafe { sys::mbedtls_ssl_conf_authmode(conf.cast(), sys::MBEDTLS_SSL_VERIFY_NONE as c_int) };
+    sys::ESP_OK
+}
+
+fn open(mut url: String, custom_ca: bool, insecure: bool) -> anyhow::Result<EspHttpConnection> {
+    if insecure {
+        warn!("TLS certificate verification is disabled for this firmware download");
+    }
     for _ in 0..5 {
         let https = url.starts_with("https://");
         ensure!(
-            !https || clock_is_set(),
+            !https || insecure || clock_is_set(),
             "The device clock has not synchronized. Try HTTPS again after time sync or upload the firmware file."
         );
         let mut connection = EspHttpConnection::new(&Configuration {
             timeout: Some(Duration::from_secs(20)),
             follow_redirects_policy: FollowRedirectsPolicy::FollowNone,
             use_global_ca_store: custom_ca,
-            crt_bundle_attach: (!custom_ca).then_some(sys::esp_crt_bundle_attach),
+            crt_bundle_attach: if insecure {
+                Some(skip_verification)
+            } else if custom_ca {
+                None
+            } else {
+                Some(sys::esp_crt_bundle_attach)
+            },
             buffer_size: Some(2048),
             buffer_size_tx: Some(2048),
             ..Default::default()
         })?;
         connection.initiate_request(Method::Get, &url, &[]).with_context(|| {
-            if https {
+            if https && !insecure {
                 "Could not request firmware over HTTPS. Check the server hostname and trusted certificate."
             } else {
                 "Could not request firmware"

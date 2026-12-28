@@ -58,9 +58,12 @@ the RX FIFO reaches threshold, after which firmware reads the packet and validat
 
 ### Upgrade to 1.9.0
 
-USB-flash once with `./flash_c3` or `./flash_wroom32` to install the rollback-enabled bootloader. The flash helpers
-write the firmware and the existing partition table, clear `otadata` to reset slot selection, and preserve the
-separate NVS settings partition.
+USB-flash with `./flash_c3` or `./flash_wroom32` to install this project's rollback-enabled bootloader. Use the
+updated helpers that pass the build's `bootloader.bin` explicitly. The bootloader bundled with `espflash` 4.7.0
+reports `v6.1-829-g9a97f6c54ec`. The project's bootloader reports `ESP-IDF v6.1.1`.
+
+The flash helpers write the firmware and existing partition table, clear `otadata` to reset slot selection, and
+preserve the separate NVS settings partition.
 
 The firmware loads your existing Wi-Fi, meter, MQTT, and ESPHome settings. If you have yet to set an admin token,
 briefly press BOOT after flashing, open the [setup access point](#ap-mode-recovery--local-setup), and save a token.
@@ -246,7 +249,7 @@ Include `admin_token` in the first settings submission.
 | GET | `/log` | Recent firmware log | Yes |
 | GET | `/log/live` | Recent log followed by new lines as they arrive | Yes |
 | POST | `/reset_conf` | Restore defaults and reboot | Yes |
-| POST | `/fw` | Download firmware from form field `url`, with optional HTTPS trust from `ca_pem` | Yes |
+| POST | `/fw` | Download firmware from form field `url`, with optional HTTPS trust from `ca_pem`, or `insecure=true` to accept any certificate | Yes |
 | POST | `/fw/upload` | Write a firmware image supplied as the raw request body | Yes |
 
 ## OTA Firmware Update
@@ -258,8 +261,16 @@ update fails. The status and both log endpoints stay available during the update
 
 For HTTPS, the device verifies the hostname and expiry against the public CA bundle. If you run a local server with
 your own CA, paste its PEM certificate into **CA certificate for a private HTTPS server** for that download. The
-device clock must be synchronized for HTTPS downloads. Use an image upload from the browser when the device is
-offline in the recovery network.
+device clock must be synchronized for verified HTTPS downloads. Use an image upload from the browser when the device
+is offline in the recovery network.
+
+For a development server with a self-signed or otherwise unverifiable certificate, select **Skip TLS certificate
+verification**. The device then accepts any certificate for that one download and does not need a synchronized clock.
+The setting is not saved, and MQTT over TLS still verifies its broker.
+
+> **Warning:** Without verification, HTTPS protects the download no better than plain HTTP against someone who can
+> intercept the connection. Firmware images are not signed, so the chip, project, and version checks do not prove
+> where an image came from. Use this option only on a network you trust.
 
 After the [USB bootloader upgrade](#upgrade-to-190), the firmware confirms an OTA image once the network and HTTP
 listener come up. If it restarts before confirmation, the bootloader returns to the previous image.
@@ -320,6 +331,8 @@ The same hostname is also sent in DHCP requests so most routers assign a named l
     - LED polarity is target-specific: active low on `esp32-c3`, active high on `esp-wroom-32`
 - **Release profile**: `opt-level = "z"` (size-optimized), fat LTO, single codegen unit
 - **ESP-IDF**: v6.1.1, main task stack 32 KB, system event task stack 8 KB, FreeRTOS tick rate 1 kHz
+- **Wi-Fi memory**: `sdkconfig.defaults` reduces Wi-Fi buffers and IRAM use to leave heap for HTTPS updates. The log
+  reports the OTA worker's unused stack and the lowest free heap after each update
 - **Clippy**: `future-size-threshold = 128` to catch oversized futures
 
 ### Meter Reading Response

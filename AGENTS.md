@@ -8,14 +8,17 @@ This repository contains Rust firmware for ESP32 + CC1101.
 - `templates/`: Askama HTML templates used by the web UI.
 - `.cargo/config.toml`: chip target, runner, and ESP-IDF build settings.
 - `partitions.csv`, `sdkconfig.defaults`: flash layout and ESP-IDF defaults.
-- Helper scripts: `flash_c3`, `flash_wroom32`, `make_ota_image_c3`, `make_ota_image_wroom32`, and `docker-build.sh`.
+- Helper scripts: `flash_c3`, `flash_wroom32`, `flash_runner` (the Cargo runner), `make_ota_image_c3`, `make_ota_image_wroom32`, and `docker-build.sh`.
 
 ## Current Firmware Behavior
 - The firmware supports both station mode and a fixed AP-mode recovery path.
 - AP mode is requested by a short press of the board button and comes up as SSID `esp32multical21` on `10.42.42.1/24`.
 - A long press of about 5 seconds performs factory reset; while held, the LED blinks, and once factory reset starts the LED stays on until reboot.
 - In AP mode, the local HTTP config UI stays available, while meter reading, MQTT, and ESPHome API are disabled.
-- USB flashing clears `otadata` and preserves NVS. On boot the firmware reads `cfg_v2` and falls back to `cfg`.
+- USB flashing uses the build's rollback-enabled bootloader via `flash_runner`, clears `otadata`, and preserves NVS.
+- On boot the firmware reads `cfg_v2` and falls back to `cfg`.
+- OTA downloads verify HTTPS certificates by default. `insecure=true` on `POST /fw` skips this for one download through
+  a per-connection hook in `src/ota.rs`. Keep `CONFIG_ESP_TLS_SKIP_SERVER_CERT_VERIFY` off, since it affects MQTT too.
 - Updates pause MQTT while the admin-protected live log remains available at `GET /log/live`.
 - GPIO mappings are feature-gated in `src/bin/esp32multical21.rs`; current LED pins are `GPIO8` active-low on `esp32-c3` and `GPIO2` active-high on `esp-wroom-32`.
 

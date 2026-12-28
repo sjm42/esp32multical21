@@ -409,7 +409,12 @@ async fn update_fw(
             "Use HTTPS and a PEM CA certificate of at most 4096 bytes",
         ));
     }
-    let result = ota::download(state, url.to_owned(), ca_pem.to_owned()).map_err(update_conflict)?;
+    if request.insecure && !ca_pem.is_empty() {
+        return Err(ApiError::bad_request(
+            "Either provide a CA certificate or skip certificate verification, not both",
+        ));
+    }
+    let result = ota::download(state, url.to_owned(), ca_pem.to_owned(), request.insecure).map_err(update_conflict)?;
     Box::pin(update_result(result)).await
 }
 

@@ -96,6 +96,9 @@ pub struct UpdateFirmware {
     pub url: String,
     #[serde(default)]
     pub ca_pem: String,
+    /// Accept any TLS certificate for this download.
+    #[serde(default)]
+    pub insecure: bool,
 }
 
 pub(crate) fn clock_is_set() -> bool {

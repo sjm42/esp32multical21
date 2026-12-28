@@ -79,6 +79,11 @@
     <input type="url" id="firmware" name="url" maxlength="512">
     <label for="firmware-ca">CA certificate for a private HTTPS server (optional PEM)</label>
     <textarea id="firmware-ca" name="ca_pem" rows="3" maxlength="4096" spellcheck="false"></textarea>
+    <p>
+        <input type="checkbox" id="firmware-insecure" name="insecure" autocomplete="off" aria-describedby="firmware-insecure-warning">
+        <label for="firmware-insecure">Skip TLS certificate verification</label>
+    </p>
+    <p id="firmware-insecure-warning" class="warning">Warning: for development servers only. Anyone on the network path can replace the firmware image.</p>
     <label for="firmware-file">Or upload a firmware image</label>
     <input type="file" id="firmware-file" name="image" accept=".bin,application/octet-stream">
     <input type="submit" value="Update!">

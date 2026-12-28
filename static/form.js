@@ -234,16 +234,20 @@ async function handleFwSubmit(event) {
     const image = form.elements.image.files[0];
     const url = form.elements.url.value.trim();
     const ca_pem = form.elements.ca_pem.value.trim();
+    const insecure = form.elements.insecure.checked;
     if (!image && !/^https?:\/\//.test(url)) {
         setFormStatus(form, "error", "Choose a firmware file or enter an HTTP(S) URL");
         return;
     }
-    if (!window.confirm("Update the firmware and reboot the device?")) return;
+    const warning = !image && insecure
+        ? "WARNING: TLS certificate verification is off. The device cannot tell who is sending the firmware.\n\n"
+        : "";
+    if (!window.confirm(`${warning}Update the firmware and reboot the device?`)) return;
 
     await submit(form, "Updating firmware…", () => fetchPayloadOrError(image ? "/fw/upload" : form.action, {
         method: "POST",
         headers: authorization(),
-        body: image || new URLSearchParams({url, ca_pem}),
+        body: image || new URLSearchParams({url, ca_pem, insecure}),
     }));
 }
 

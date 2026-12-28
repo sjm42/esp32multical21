@@ -132,9 +132,6 @@ docker run --rm -it \
     --device "$PORT" \
     --group-add "$(stat -c '%g' "$PORT")" \
     "$IMAGE" \
-    espflash flash --monitor \
-        --partition-table ./partitions.csv \
-        --erase-parts otadata \
+    ./flash_runner "$BIN" \
         --baud 921600 \
-        --port "$PORT" \
-        "$BIN"
+        --port "$PORT"

@@ -63,6 +63,10 @@ p {
   color: var(--muted);
 }
 
+p.warning {
+  color: #a12b2b;
+}
+
 #uptime,
 #meter {
   margin-top: 8px;
