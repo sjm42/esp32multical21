@@ -5,6 +5,7 @@ MCU=esp32 cargo build -r --target xtensa-esp32-espidf --no-default-features --fe
 image=$(mktemp ./firmware-wroom32.XXXXXX)
 trap 'rm -f -- "$image"' EXIT
 espflash save-image --chip esp32 --partition-table ./partitions.csv --target-app-partition ota_0 ./target/xtensa-esp32-espidf/release/esp32multical21 "$image"
+./sign_if_keyed "$image"
 python3 ./check_ota_size.py "$image" ./partitions.csv
 mv -- "$image" firmware-wroom32.bin
 # EOF

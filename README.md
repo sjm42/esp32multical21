@@ -229,8 +229,9 @@ native API are disabled.
 
 Set the MQTT broker URL and enable **MQTT enabled** and **Home Assistant MQTT discovery** in Settings. Home
 Assistant's MQTT integration can then discover total water usage, the month-start reading, water and ambient
-temperatures, uptime, and binary sensors for the leak, burst, dry, and reverse-flow alarms. Use a distinct MQTT topic prefix for each board sharing a broker. Leaving discovery off
-avoids duplicate entities when using the ESPHome integration for the same board.
+temperatures, uptime, and binary sensors for the leak, burst, dry, and reverse-flow alarms. Use a distinct MQTT topic
+prefix for each board sharing a broker. Leaving discovery off avoids duplicate entities when using the ESPHome
+integration for the same board.
 
 ## HTTP API
 
@@ -269,11 +270,30 @@ verification**. The device then accepts any certificate for that one download an
 The setting is not saved, and MQTT over TLS still verifies its broker.
 
 > **Warning:** Without verification, HTTPS protects the download no better than plain HTTP against someone who can
-> intercept the connection. Firmware images are not signed, so the chip, project, and version checks do not prove
-> where an image came from. Use this option only on a network you trust.
+> intercept the connection. The chip, project, and version checks do not prove where an image came from. Use
+> [signed updates](#signed-updates), or use this option only on a network you trust.
 
 After the [USB bootloader upgrade](#upgrade-to-1100), the firmware confirms an OTA image once the network and HTTP
 listener come up. If it restarts before confirmation, the bootloader returns to the previous image.
+
+### Signed updates
+
+Signing is optional. Once the running firmware contains your public key, it boots only OTA images signed with your
+private key, however they arrive: browser upload, HTTP, or HTTPS.
+
+1. Run `./make_ota_key` once. It creates `keys/ota_signing_key.pem` and `keys/ota_public_key.der`, which Git ignores.
+2. Back up the private key somewhere safe. If you lose it, you need USB flashing to install new firmware.
+3. Run `./make_ota_image_c3` or `./make_ota_image_wroom32`. The build embeds the public key and the script signs the
+   image.
+4. Install that image over OTA or USB. The web UI then shows **OTA signature required**.
+
+To keep the private key elsewhere, move it and set `OTA_SIGNING_KEY` to its path when making images. Signed images also
+install on firmware without a key, including 1.x. To stop requiring signatures, remove both key files, build, and
+sign that last image with the old key using `sign_ota_image.py`, or flash it over USB.
+
+The signature is ECDSA P-256 over the SHA-256 of the image, in an 80-byte trailer. The device checks it after
+writing the inactive slot and before selecting it, and erases the start of a rejected image. USB flashing does not check
+signatures.
 
 ### Live log
 
@@ -478,7 +498,8 @@ AP recovery mode runs the button handler, HTTP server, and the Wi-Fi access poin
 | `core/src/mqtt_discovery.rs` | Home Assistant discovery payloads                         |
 | `src/apiserver.rs`           | Axum HTTP routes and web administration                   |
 | `src/logging.rs`             | Serial logging and the bounded live log                    |
-| `src/ota.rs`                 | Firmware validation and streaming OTA worker              |
+| `src/ota.rs`                 | Firmware and signature validation, streaming OTA worker   |
+| `core/src/signature.rs`      | OTA image signature trailer                               |
 | `src/esphome_api.rs`         | ESPHome native API implementation                          |
 | `src/wifi.rs`                | WiFi station/AP-mode state machine                         |
 

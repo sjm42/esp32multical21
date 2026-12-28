@@ -1,0 +1,13 @@
+#!/bin/sh
+# Create the key pair for signed OTA updates. Firmware built afterwards accepts only images signed with it.
+set -eu
+cd "$(dirname "$0")"
+private=keys/ota_signing_key.pem
+public=keys/ota_public_key.der
+if [ -e "$private" ] || [ -e "$public" ]; then
+    printf 'A key already exists in keys/. Devices built with it accept no other key over OTA.\n' >&2
+    exit 1
+fi
+(umask 077 && openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$private")
+openssl pkey -in "$private" -pubout -outform DER -out "$public"
+printf 'Created %s and %s.\nBack up the private key. Without it, devices need USB flashing.\n' "$private" "$public"

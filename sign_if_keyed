@@ -1,0 +1,11 @@
+#!/bin/sh
+# Sign an OTA image when this checkout has a public key, as the firmware then requires it.
+set -eu
+image=$1
+root=$(dirname "$0")
+public="$root/keys/ota_public_key.der"
+if [ -e "$public" ]; then
+    python3 "$root/sign_ota_image.py" "$image" "${OTA_SIGNING_KEY:-$root/keys/ota_signing_key.pem}" "$public"
+else
+    printf 'Unsigned image: no key in keys/. See make_ota_key.\n'
+fi

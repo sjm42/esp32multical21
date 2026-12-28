@@ -1,0 +1,3 @@
+# Keys stay out of git. Create a pair with ./make_ota_key.
+*
+!.gitignore

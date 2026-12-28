@@ -14,6 +14,7 @@
 <h1>ESP32 Multical21</h1>
 <p>Firmware version {{ crate::FW_VERSION }} | Hardware {{ crate::HW_TARGET }}</p>
 <p>OTA slot {{ askama::get_value::<String>("ota_slot")? }}</p>
+<p>OTA signature {% if crate::SIGNED_UPDATES_ONLY %}required{% else %}not required{% endif %}</p>
 <div id="uptime">- - -</div>
 <div id="wifi-signal">Wi-Fi signal unavailable</div>
 <div id="update-state" role="status" hidden>Firmware update in progress</div>

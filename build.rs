@@ -19,13 +19,39 @@ fn main() -> anyhow::Result<()> {
 
     embuild::build::CfgArgs::output_propagated("ESP_IDF")?;
     embuild::build::LinkArgs::output_propagated("ESP_IDF")?;
-    build_static_assets(&PathBuf::from(env::var("OUT_DIR")?))?;
+    let out_dir = PathBuf::from(env::var("OUT_DIR")?);
+    build_static_assets(&out_dir)?;
+    build_ota_key(&out_dir)?;
 
     Ok(())
 }
 
 fn bd(result: Result<(), String>) -> anyhow::Result<()> {
     result.map_err(anyhow::Error::msg)
+}
+
+/// Embed the public key made by `make_ota_key`, if there is one.
+fn build_ota_key(out_dir: &Path) -> anyhow::Result<()> {
+    // SubjectPublicKeyInfo header of an uncompressed P-256 point.
+    const P256_HEADER: [u8; 27] = [
+        0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x02, 0x01, 0x06, 0x08, 0x2A, 0x86, 0x48,
+        0xCE, 0x3D, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00, 0x04,
+    ];
+    // Watch the directory, since Cargo would rebuild every time for a missing file.
+    println!("cargo:rerun-if-changed=keys");
+    let source = match fs::read("keys/ota_public_key.der") {
+        Ok(key) => {
+            anyhow::ensure!(
+                key.len() == 91 && key.starts_with(&P256_HEADER),
+                "keys/ota_public_key.der is not a P-256 public key"
+            );
+            format!("Some(&{key:?})")
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => "None".to_owned(),
+        Err(error) => return Err(error.into()),
+    };
+    fs::write(out_dir.join("ota_public_key.rs"), source)?;
+    Ok(())
 }
 
 fn build_static_assets(out_dir: &Path) -> anyhow::Result<()> {

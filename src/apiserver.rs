@@ -196,6 +196,7 @@ async fn get_status(State(state): State<SharedState>) -> impl IntoResponse {
             "wmbus": meter,
             "setup": state.ap_mode,
             "admin_token_set": admin_token_set,
+            "signed_updates_only": SIGNED_UPDATES_ONLY,
             "updating": state.updating.load(Relaxed),
             "uptime_s": state.uptime(),
             "radio_restarts": state.radio_restarts.load(Relaxed),

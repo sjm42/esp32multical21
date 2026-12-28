@@ -5,6 +5,7 @@ cargo build -r
 image=$(mktemp ./firmware-c3.XXXXXX)
 trap 'rm -f -- "$image"' EXIT
 espflash save-image --chip esp32c3 --partition-table ./partitions.csv --target-app-partition ota_0 ./target/riscv32imc-esp-espidf/release/esp32multical21 "$image"
+./sign_if_keyed "$image"
 python3 ./check_ota_size.py "$image" ./partitions.csv
 mv -- "$image" firmware-c3.bin
 # EOF

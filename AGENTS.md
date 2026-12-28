@@ -9,7 +9,8 @@ This repository contains Rust firmware for ESP32 + CC1101.
 - `templates/`: Askama HTML templates used by the web UI.
 - `.cargo/config.toml`: chip target, runner, and ESP-IDF build settings.
 - `partitions.csv`, `sdkconfig.defaults`: flash layout and ESP-IDF defaults.
-- Helper scripts: `flash_c3`, `flash_wroom32`, `flash_runner` (the Cargo runner), `make_ota_image_c3`, `make_ota_image_wroom32`, and `docker-build.sh`.
+- Helper scripts: `flash_c3`, `flash_wroom32`, `flash_runner` (the Cargo runner), `make_ota_image_c3`, `make_ota_image_wroom32`, `make_ota_key`, `sign_if_keyed`, `sign_ota_image.py`, and `docker-build.sh`.
+- `keys/`: optional OTA signing key pair. Never commit its contents or print the private key.
 
 ## Current Firmware Behavior
 - The firmware supports both station mode and a fixed AP-mode recovery path.
@@ -20,6 +21,8 @@ This repository contains Rust firmware for ESP32 + CC1101.
 - On boot the firmware reads `cfg_v2` and falls back to `cfg`.
 - OTA downloads verify HTTPS certificates by default. `insecure=true` on `POST /fw` skips this for one download through
   a per-connection hook in `src/ota.rs`. Keep `CONFIG_ESP_TLS_SKIP_SERVER_CERT_VERIFY` off, since it affects MQTT too.
+- With `keys/ota_public_key.der` present, `build.rs` embeds it and the firmware accepts only signed OTA images. The trailer
+  format lives in `core/src/signature.rs` and `sign_ota_image.py`; keep them in step.
 - Updates pause MQTT while the admin-protected live log remains available at `GET /log/live`.
 - GPIO mappings are feature-gated in `src/bin/esp32multical21.rs`; current LED pins are `GPIO8` active-low on `esp32-c3` and `GPIO2` active-high on `esp-wroom-32`.
 

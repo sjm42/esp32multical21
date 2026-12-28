@@ -2,7 +2,9 @@
 
 pub mod mqtt_discovery;
 mod multical21;
+mod signature;
 mod wmbus;
 
 pub use multical21::{InfoCodes, MeterData};
+pub use signature::SignedImage;
 pub use wmbus::parse_frame;

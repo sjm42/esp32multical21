@@ -42,6 +42,8 @@ pub use tokio::{
 };
 
 pub const FW_VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Whether OTA updates need a signature from the key built into this firmware.
+pub const SIGNED_UPDATES_ONLY: bool = ota::SIGNATURE_REQUIRED;
 pub const AP_MODE_SSID: &str = "esp32multical21";
 pub const AP_MODE_IP_ADDR: net::Ipv4Addr = net::Ipv4Addr::new(10, 42, 42, 1);
 pub const AP_MODE_IP_MASK: u8 = 24;

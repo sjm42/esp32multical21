@@ -1,4 +1,4 @@
-//! Stream firmware to the inactive OTA slot on a dedicated thread.
+//! Stream firmware to the inactive OTA slot on a dedicated thread, and check its signature before booting it.
 
 use std::{
     ffi::{CStr, CString, c_int, c_void},
@@ -16,13 +16,18 @@ use esp_idf_svc::{
     ota::EspFirmwareInfoLoad,
 };
 use esp_idf_sys as sys;
+use multical21_core::SignedImage;
 use semver::Version;
+use sha2::{Digest, Sha256};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::*;
 
 pub(crate) type Upload = mpsc::Sender<Option<Bytes>>;
 pub(crate) type Outcome = oneshot::Receiver<anyhow::Result<()>>;
+/// Public key in DER format from `make_ota_key`. Without one, the device accepts unsigned firmware.
+const PUBLIC_KEY: Option<&[u8]> = include!(concat!(env!("OUT_DIR"), "/ota_public_key.rs"));
+pub(crate) const SIGNATURE_REQUIRED: bool = PUBLIC_KEY.is_some();
 const IMAGE_HEADER_LEN: usize = size_of::<sys::esp_image_header_t>()
     + size_of::<sys::esp_image_segment_header_t>()
     + size_of::<sys::esp_app_desc_t>();
@@ -215,19 +220,66 @@ fn write(mut next: impl FnMut() -> anyhow::Result<Option<Bytes>>) -> anyhow::Res
 
     let mut ota = EspOta::new()?;
     let mut writer = ota.initiate_update_with_known_size(sys::OTA_WITH_SEQUENTIAL_WRITES as usize)?;
-    writer.write(&header.0)?;
-    if !rest.is_empty() {
-        writer.write(&rest)?;
-    }
+    let mut digest = Sha256::new();
+    let mut image = SignedImage::default();
+    let mut store = |bytes: &[u8]| {
+        digest.update(bytes);
+        writer.write(bytes)
+    };
+    image.push(&header.0, &mut store)?;
+    image.push(&rest, &mut store)?;
     drop(rest);
     while let Some(bytes) = next()? {
-        writer.write(&bytes)?;
+        image.push(&bytes, &mut store)?;
+    }
+    let signature = image.finish(&mut store)?;
+    if let Err(error) = check_signature(&digest.finalize(), signature.as_deref()) {
+        drop(writer);
+        erase_rejected_image()?;
+        return Err(error);
     }
     writer
         .finish()
         .context("Firmware image is incomplete or invalid")?
         .activate()?;
     Ok(())
+}
+
+fn check_signature(digest: &[u8], signature: Option<&[u8]>) -> anyhow::Result<()> {
+    let Some(key) = PUBLIC_KEY else {
+        info!("This build has no signing key, so the firmware signature was not checked");
+        return Ok(());
+    };
+    let signature = signature.context("Firmware is not signed")?;
+    ensure!(
+        unsafe { sys::psa_crypto_init() } == 0,
+        "Could not start the crypto library"
+    );
+    let mut context = sys::mbedtls_pk_context::default();
+    let valid = unsafe {
+        sys::mbedtls_pk_init(&mut context);
+        let valid = sys::mbedtls_pk_parse_public_key(&mut context, key.as_ptr(), key.len()) == 0
+            && sys::mbedtls_pk_verify(
+                &mut context,
+                sys::mbedtls_md_type_t_MBEDTLS_MD_SHA256,
+                digest.as_ptr(),
+                digest.len(),
+                signature.as_ptr(),
+                signature.len(),
+            ) == 0;
+        sys::mbedtls_pk_free(&mut context);
+        valid
+    };
+    ensure!(valid, "Firmware signature does not match this device's key");
+    info!("Firmware signature is valid");
+    Ok(())
+}
+
+/// Make sure the bootloader can never fall back to an image that failed the signature check.
+fn erase_rejected_image() -> anyhow::Result<()> {
+    let slot = unsafe { sys::esp_ota_get_next_update_partition(std::ptr::null()) };
+    ensure!(!slot.is_null(), "Could not find the rejected firmware");
+    sys::esp!(unsafe { sys::esp_partition_erase_range(slot, 0, 4096) }).context("Could not erase the rejected firmware")
 }
 
 fn validate_header(header: &[u8; IMAGE_HEADER_LEN]) -> anyhow::Result<()> {
