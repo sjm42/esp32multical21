@@ -65,7 +65,7 @@ Run from repository root:
 
 ## Testing Guidelines
 Run `./test_host` for every change. Tests inside `src/` compile for the ESP32 and do not run on the build host, so put
-new parsing and other pure logic in `core/`. GitHub Actions runs the host tests and builds both boards.
+new parsing and other pure logic in `core/`.
 For firmware changes:
 
 - Run `cargo check` and `cargo clippy --all-targets --all-features`.

@@ -56,11 +56,16 @@ the RX FIFO reaches threshold, after which firmware reads the packet and validat
 
 ## Building & Flashing
 
-### Upgrade to 1.10.0
+### Upgrade to 2.0
 
-USB-flash with `./flash_c3` or `./flash_wroom32` to install this project's rollback-enabled bootloader. Use the
-updated helpers that pass the build's `bootloader.bin` explicitly. The bootloader bundled with `espflash` 4.7.0
-reports `v6.1-829-g9a97f6c54ec`. The project's bootloader reports `ESP-IDF v6.1.1`.
+Version 2.0 corrects `info_codes` and adds alarm flags. Update any automation that uses `info_codes`, as described
+under [Meter Reading Response](#meter-reading-response). Settings carry over from 1.x, and version 1.9.0 or later
+can install 2.0 [over the air](#ota-firmware-update).
+
+If you last flashed over USB with a version before 1.10.0, do it once more with `./flash_c3` or `./flash_wroom32` to
+install this project's rollback-enabled bootloader. Since 1.10.0, the helpers pass the build's `bootloader.bin`
+explicitly. The bootloader bundled with `espflash` 4.7.0 reports `v6.1-829-g9a97f6c54ec`. The project's bootloader
+reports `ESP-IDF v6.1.1`.
 
 The flash helpers write the firmware and existing partition table, clear `otadata` to reset slot selection, and
 preserve the separate NVS settings partition.
@@ -273,7 +278,7 @@ The setting is not saved, and MQTT over TLS still verifies its broker.
 > intercept the connection. The chip, project, and version checks do not prove where an image came from. Use
 > [signed updates](#signed-updates), or use this option only on a network you trust.
 
-After the [USB bootloader upgrade](#upgrade-to-1100), the firmware confirms an OTA image once the network and HTTP
+After the [USB bootloader upgrade](#upgrade-to-20), the firmware confirms an OTA image once the network and HTTP
 listener come up. If it restarts before confirmation, the bootloader returns to the previous image.
 
 ### Signed updates
@@ -288,12 +293,36 @@ private key, however they arrive: browser upload, HTTP, or HTTPS.
 4. Install that image over OTA or USB. The web UI then shows **OTA signature required**.
 
 To keep the private key elsewhere, move it and set `OTA_SIGNING_KEY` to its path when making images. Signed images also
-install on firmware without a key, including 1.x. To stop requiring signatures, remove both key files, build, and
-sign that last image with the old key using `sign_ota_image.py`, or flash it over USB.
+install on firmware without a key, including 1.x.
 
 The signature is ECDSA P-256 over the SHA-256 of the image, in an 80-byte trailer. The device checks it after
 writing the inactive slot and before selecting it, and erases the start of a rejected image. USB flashing does not check
 signatures.
+
+#### Going back to unsigned images
+
+The requirement is part of the firmware, so there is no switch for it in the web UI. Anyone who captured the admin
+token could otherwise turn it off. To remove it, install a build without a key. The device must accept that build one
+last time, so sign it with the current key or flash it over USB.
+
+Over the air, for an ESP32-C3:
+
+```bash
+mkdir -p ~/old-ota-key
+mv keys/ota_signing_key.pem keys/ota_public_key.der ~/old-ota-key/
+./make_ota_image_c3                    # Reports "Unsigned image", and the build contains no key
+python3 sign_ota_image.py firmware-c3.bin ~/old-ota-key/ota_signing_key.pem ~/old-ota-key/ota_public_key.der
+```
+
+Install `firmware-c3.bin` in Maintenance as usual. For an ESP-WROOM-32, use `./make_ota_image_wroom32` and
+`firmware-wroom32.bin`. The web UI then shows **OTA signature not required**, and later images need no signature.
+Keep the old key until every device that requires it has been updated.
+
+If you lost the private key, move the public key out of `keys/` and run `./flash_c3` or `./flash_wroom32`. USB
+flashing keeps your settings.
+
+To switch to a new key, first go back to unsigned images as above. Then run `./make_ota_key`, make a new image, and
+install it.
 
 ### Live log
 
