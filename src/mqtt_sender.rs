@@ -1,6 +1,7 @@
 use std::sync::atomic::Ordering::SeqCst;
 
 use embedded_svc::mqtt::client::EventPayload;
+use multical21_core::mqtt_discovery;
 use tokio::sync::watch;
 
 use crate::*;
@@ -142,7 +143,7 @@ async fn announce(
         state.nvs.write().await.set_u8(DISCOVERY_NVS_KEY, 1)?;
     }
     if enabled || was_enabled {
-        for (topic, payload) in mqtt_discovery::messages(id, &config.settings.mqtt_topic, enabled) {
+        for (topic, payload) in mqtt_discovery::messages(id, &config.settings.mqtt_topic, FW_VERSION, enabled) {
             Box::pin(publish(client, &topic, true, &payload)).await?;
         }
         Box::pin(publish(client, status_topic, true, if enabled { "online" } else { "" })).await?;

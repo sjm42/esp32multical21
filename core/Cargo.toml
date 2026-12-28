@@ -1,0 +1,15 @@
+[package]
+name = "multical21-core"
+version = "0.1.0"
+edition = "2024"
+description = "Hardware-independent parts of esp32multical21, testable on the build host"
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+aes = "0"
+ctr = "0"
+log = "0"
+serde_json = "1"

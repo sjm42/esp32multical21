@@ -40,7 +40,8 @@ pub async fn read_meter(state: Arc<Pin<Box<MyState>>>, mut radio: Cc1101Radio<'_
                 let received_at = Instant::now();
                 info!("Got wMBus packet ({} bytes), parsing...", payload.len());
                 match parse_frame(&payload, &meter_id, &meter_key) {
-                    Some(reading) => {
+                    Some(data) => {
+                        let reading = MeterReading::new(&data, Utc::now());
                         info!("Meter reading: {:?}", reading);
                         *state.latest_data.write().await = Some(reading);
                         *state.meter_reception.write().await = Some(MeterReception { rssi_dbm, received_at });

@@ -887,7 +887,6 @@ dependencies = [
 name = "esp32multical21"
 version = "1.10.0"
 dependencies = [
- "aes",
  "anyhow",
  "askama",
  "axum",
@@ -895,7 +894,6 @@ dependencies = [
  "cc1101",
  "chrono",
  "crc",
- "ctr",
  "embedded-svc",
  "embuild",
  "esp-idf-hal",
@@ -908,6 +906,7 @@ dependencies = [
  "hyper-util",
  "libc",
  "log",
+ "multical21-core",
  "postcard",
  "semver",
  "serde",
@@ -1399,6 +1398,16 @@ dependencies = [
  "libc",
  "wasi",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "multical21-core"
+version = "0.1.0"
+dependencies = [
+ "aes",
+ "ctr",
+ "log",
+ "serde_json",
 ]
 
 [[package]]

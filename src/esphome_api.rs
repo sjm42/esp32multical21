@@ -28,10 +28,12 @@ enum ApiMessageType {
     DeviceInfoRequest = 9,
     DeviceInfoResponse = 10,
     ListEntitiesRequest = 11,
+    ListEntitiesBinarySensorResponse = 12,
     ListEntitiesSensorResponse = 16,
     ListEntitiesTextSensorResponse = 18,
     ListEntitiesDoneResponse = 19,
     SubscribeStatesRequest = 20,
+    BinarySensorStateResponse = 21,
     SensorStateResponse = 25,
     TextSensorStateResponse = 27,
     SubscribeHomeassistantServicesRequest = 34,
@@ -61,10 +63,12 @@ impl TryFrom<u32> for ApiMessageType {
             9 => Ok(Self::DeviceInfoRequest),
             10 => Ok(Self::DeviceInfoResponse),
             11 => Ok(Self::ListEntitiesRequest),
+            12 => Ok(Self::ListEntitiesBinarySensorResponse),
             16 => Ok(Self::ListEntitiesSensorResponse),
             18 => Ok(Self::ListEntitiesTextSensorResponse),
             19 => Ok(Self::ListEntitiesDoneResponse),
             20 => Ok(Self::SubscribeStatesRequest),
+            21 => Ok(Self::BinarySensorStateResponse),
             25 => Ok(Self::SensorStateResponse),
             27 => Ok(Self::TextSensorStateResponse),
             34 => Ok(Self::SubscribeHomeassistantServicesRequest),
@@ -80,7 +84,7 @@ const STATE_CLASS_NONE: u32 = 0;
 const STATE_CLASS_MEASUREMENT: u32 = 1;
 const STATE_CLASS_TOTAL_INCREASING: u32 = 2;
 
-const KNOWN_METER_FIELDS: [&str; 9] = [
+const KNOWN_METER_FIELDS: [&str; 13] = [
     "total_l",
     "month_start_l",
     "total_m3",
@@ -88,6 +92,10 @@ const KNOWN_METER_FIELDS: [&str; 9] = [
     "flow_temp",
     "ambient_temp",
     "info_codes",
+    "dry",
+    "reverse_flow",
+    "leak",
+    "burst",
     "timestamp",
     "timestamp_s",
 ];
@@ -95,6 +103,7 @@ const KNOWN_METER_FIELDS: [&str; 9] = [
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum EntityKind {
     Sensor,
+    BinarySensor,
     TextSensor,
 }
 
@@ -115,6 +124,7 @@ struct EntityDef {
 enum EntityStateValue {
     Missing,
     Number(f32),
+    Bool(bool),
     Text(String),
 }
 
@@ -292,6 +302,16 @@ async fn send_list_entities_response(stream: &mut TcpStream, entities: &[EntityD
                 pb_put_varint(10, entity.state_class, &mut payload);
                 send_frame(stream, ApiMessageType::ListEntitiesSensorResponse, &payload).await?;
             }
+            EntityKind::BinarySensor => {
+                let mut payload = Vec::new();
+                pb_put_string(1, &entity.object_id, &mut payload);
+                pb_put_fixed32(2, entity.key, &mut payload);
+                pb_put_string(3, &entity.name, &mut payload);
+                if let Some(device_class) = &entity.device_class {
+                    pb_put_string(5, device_class, &mut payload);
+                }
+                send_frame(stream, ApiMessageType::ListEntitiesBinarySensorResponse, &payload).await?;
+            }
             EntityKind::TextSensor => {
                 let mut payload = Vec::new();
                 pb_put_string(1, &entity.object_id, &mut payload);
@@ -337,13 +357,25 @@ async fn send_state_updates(
                 pb_put_float(2, *v, &mut payload);
                 send_frame(stream, ApiMessageType::SensorStateResponse, &payload).await?;
             }
+            (EntityKind::BinarySensor, EntityStateValue::Bool(v)) => {
+                let mut payload = Vec::new();
+                pb_put_fixed32(1, entity.key, &mut payload);
+                pb_put_bool(2, *v, &mut payload);
+                send_frame(stream, ApiMessageType::BinarySensorStateResponse, &payload).await?;
+            }
+            (EntityKind::BinarySensor, _) => {
+                let mut payload = Vec::new();
+                pb_put_fixed32(1, entity.key, &mut payload);
+                pb_put_bool(3, true, &mut payload);
+                send_frame(stream, ApiMessageType::BinarySensorStateResponse, &payload).await?;
+            }
             (EntityKind::Sensor, EntityStateValue::Missing) => {
                 let mut payload = Vec::new();
                 pb_put_fixed32(1, entity.key, &mut payload);
                 pb_put_bool(3, true, &mut payload);
                 send_frame(stream, ApiMessageType::SensorStateResponse, &payload).await?;
             }
-            (EntityKind::Sensor, EntityStateValue::Text(_)) => {
+            (EntityKind::Sensor, EntityStateValue::Text(_) | EntityStateValue::Bool(_)) => {
                 let mut payload = Vec::new();
                 pb_put_fixed32(1, entity.key, &mut payload);
                 pb_put_bool(3, true, &mut payload);
@@ -361,7 +393,7 @@ async fn send_state_updates(
                 pb_put_string(2, &v.to_string(), &mut payload);
                 send_frame(stream, ApiMessageType::TextSensorStateResponse, &payload).await?;
             }
-            (EntityKind::TextSensor, EntityStateValue::Missing) => {
+            (EntityKind::TextSensor, EntityStateValue::Missing | EntityStateValue::Bool(_)) => {
                 let mut payload = Vec::new();
                 pb_put_fixed32(1, entity.key, &mut payload);
                 pb_put_bool(3, true, &mut payload);
@@ -421,9 +453,21 @@ fn entity_kind_for_field(field: &str, value: Option<&Value>) -> EntityKind {
     if field == "timestamp_s" {
         return EntityKind::TextSensor;
     }
+    // Home Assistant may list entities before the first telegram, so these cannot depend on the value.
+    if alarm_device_class(field).is_some() {
+        return EntityKind::BinarySensor;
+    }
     match value {
         Some(Value::String(_)) | Some(Value::Array(_)) | Some(Value::Object(_)) => EntityKind::TextSensor,
         _ => EntityKind::Sensor,
+    }
+}
+
+fn alarm_device_class(field: &str) -> Option<&'static str> {
+    match field {
+        "leak" | "burst" => Some("moisture"),
+        "dry" | "reverse_flow" => Some("problem"),
+        _ => None,
     }
 }
 
@@ -435,6 +479,10 @@ fn field_metadata(field: &str, value: Option<&Value>, kind: EntityKind) -> (Opti
             Some("duration".to_string()),
             STATE_CLASS_MEASUREMENT,
         );
+    }
+
+    if kind == EntityKind::BinarySensor {
+        return (None, 0, alarm_device_class(field).map(str::to_string), STATE_CLASS_NONE);
     }
 
     if kind == EntityKind::TextSensor {
@@ -557,6 +605,9 @@ fn value_to_state(value: &Value, kind: EntityKind) -> EntityStateValue {
                 .unwrap_or(EntityStateValue::Missing),
             _ => EntityStateValue::Missing,
         },
+        EntityKind::BinarySensor => value
+            .as_bool()
+            .map_or(EntityStateValue::Missing, EntityStateValue::Bool),
         EntityKind::TextSensor => match value {
             Value::String(v) => EntityStateValue::Text(v.clone()),
             Value::Null => EntityStateValue::Missing,

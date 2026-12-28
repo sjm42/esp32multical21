@@ -93,6 +93,13 @@ function initUptime() {
     window.setInterval(updateUptime, 30e3);
 }
 
+function alarmText(reading) {
+    const names = {leak: "Leak", burst: "Burst", dry: "Dry", reverse_flow: "Reverse flow"};
+    const active = Object.keys(names).filter((field) => reading[field]).map((field) => names[field]);
+    const code = "0x" + reading.info_codes.toString(16).padStart(4, "0");
+    return active.length ? `<strong class="alarm">${active.join(", ")}</strong> (${code})` : `None (${code})`;
+}
+
 async function updateMeter() {
     const node = document.getElementById("meter");
     if (!node) return;
@@ -106,7 +113,7 @@ async function updateMeter() {
                 "<tr><td>Month start:</td><td>" + json.month_start_m3.toFixed(3) + " m3 (" + json.month_start_l + " l)</td></tr>" +
                 "<tr><td>Flow temp:</td><td>" + json.flow_temp + " &deg;C</td></tr>" +
                 "<tr><td>Ambient temp:</td><td>" + json.ambient_temp + " &deg;C</td></tr>" +
-                "<tr><td>Info codes:</td><td>0x" + json.info_codes.toString(16).padStart(2, "0") + "</td></tr>" +
+                "<tr><td>Meter alarms:</td><td>" + alarmText(json) + "</td></tr>" +
                 "<tr><td>Timestamp:</td><td>" + json.timestamp + "</td></tr>" +
                 "<tr><td>Data received at:</td><td>" + json.timestamp_s + "</td></tr>" +
                 "</table>";

@@ -5,11 +5,12 @@ use ctr::{
     Ctr128BE,
     cipher::{KeyIvInit, StreamCipher},
 };
+use log::{info, warn};
 
-use crate::*;
+use crate::multical21::{MeterData, parse_multical21};
 
 /// CRC-16 EN 13757 (polynomial 0x3D65, init 0x0000, final XOR 0xFFFF, no reflection)
-pub fn crc16_en13757(data: &[u8]) -> u16 {
+pub(crate) fn crc16_en13757(data: &[u8]) -> u16 {
     let mut crc: u16 = 0x0000;
     for &byte in data {
         crc ^= (byte as u16) << 8;
@@ -26,7 +27,7 @@ pub fn crc16_en13757(data: &[u8]) -> u16 {
 
 /// Check if payload meter ID matches expected meter ID.
 /// Meter serial is at payload[4..8] in little-endian BCD, reversed vs printed serial.
-pub fn check_meter_id(payload: &[u8], meter_id: &[u8; 4]) -> bool {
+fn check_meter_id(payload: &[u8], meter_id: &[u8; 4]) -> bool {
     // Compare bytes directly — meter_id should already be in wire order
     payload.get(4..8) == Some(meter_id.as_slice())
 }
@@ -76,7 +77,7 @@ fn decrypt_payload(raw: &[u8], key: &[u8; 16]) -> Option<Vec<u8>> {
 }
 
 /// Full wMBus frame parsing pipeline: check meter ID → decrypt → parse.
-pub fn parse_frame(raw: &[u8], meter_id: &[u8; 4], key: &[u8; 16]) -> Option<MeterReading> {
+pub fn parse_frame(raw: &[u8], meter_id: &[u8; 4], key: &[u8; 16]) -> Option<MeterData> {
     if raw.len() < 18 {
         warn!("wMBus: Frame too short ({} bytes)", raw.len());
         return None;
@@ -106,4 +107,47 @@ pub fn parse_frame(raw: &[u8], meter_id: &[u8; 4], key: &[u8; 16]) -> Option<Met
     let decrypted = decrypt_payload(raw, key)?;
     parse_multical21(&decrypted)
 }
-// EOF
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::InfoCodes;
+
+    const METER_ID: [u8; 4] = [0x99, 0x87, 0x34, 0x76];
+    const KEY: [u8; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
+
+    /// A radio frame whose payload was encrypted with `openssl enc -aes-128-ctr`. L counts the two CRC bytes.
+    const FRAME: [u8; 38] = [
+        0x25, 0x44, 0x2D, 0x2C, 0x99, 0x87, 0x34, 0x76, 0x1B, 0x16, 0x8D, 0x20, 0x87, 0xD1, 0x9E, 0xAD,
+        0x21, // header
+        0xDB, 0x3B, 0x91, 0xCF, 0xC1, 0xD7, 0x48, 0xFA, 0x90, 0x47, 0x89, 0x43, 0x9E, 0xF6, 0x9A, 0x1D, 0x37, 0x05,
+        0x2C, // encrypted payload
+        0x00, 0x00, // CRC, not checked here
+    ];
+
+    #[test]
+    fn crc_matches_the_en13757_check_value() {
+        assert_eq!(crc16_en13757(b"123456789"), 0xC2B7);
+    }
+
+    #[test]
+    fn decrypts_and_parses_a_frame() {
+        let expected = MeterData {
+            total_l: 6408,
+            month_start_l: 6408,
+            flow_temp: 127,
+            ambient_temp: 19,
+            info_codes: InfoCodes(0x0071),
+        };
+        assert_eq!(parse_frame(&FRAME, &METER_ID, &KEY), Some(expected));
+    }
+
+    #[test]
+    fn rejects_other_meters_wrong_keys_and_truncated_frames() {
+        assert_eq!(parse_frame(&FRAME, &[0; 4], &KEY), None);
+        assert_eq!(parse_frame(&FRAME, &METER_ID, &[0; 16]), None);
+        for length in 0..36 {
+            assert_eq!(parse_frame(&FRAME[..length], &METER_ID, &KEY), None);
+        }
+    }
+}

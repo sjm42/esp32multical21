@@ -6,10 +6,16 @@ version = "1.10.0"
 authors = ["Sami J. Mäkinen <sjm@iki.fi>"]
 edition = "2024"
 
-[lints.clippy]
+[workspace]
+members = ["core"]
+
+[workspace.lints.clippy]
 expect_used = "deny"
 unwrap_used = "deny"
 panic = "deny"
+
+[lints]
+workspace = true
 
 [features]
 default = ["esp32-c3"]
@@ -19,13 +25,11 @@ esp-wroom-32 = []
 
 [dependencies]
 anyhow = "1"
-aes = "0"
 askama = "0"
 axum = { version = "0", features = ["http1", "json"] }
 cc1101 = { version = "0", features = ["std"] }
 chrono = "0"
 crc = "3"
-ctr = "0"
 embedded-svc = { version = "0", features = ["experimental"] }
 esp-idf-hal = "0"
 esp-idf-svc = { version = "0", features = ["alloc", "experimental"] }
@@ -35,6 +39,7 @@ http-body-util = "0.1"
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["service", "tokio"] }
 log = "0"
+multical21-core = { path = "core" }
 postcard = { version = "1", features = ["alloc", "use-crc"] }
 semver = "1"
 serde = "1"

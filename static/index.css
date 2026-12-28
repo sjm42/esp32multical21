@@ -63,7 +63,8 @@ p {
   color: var(--muted);
 }
 
-p.warning {
+p.warning,
+.alarm {
   color: #a12b2b;
 }
 

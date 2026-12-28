@@ -1,0 +1,7 @@
+#!/bin/sh
+# Run the tests that need no ESP32: the core crate and the image tools.
+set -eu
+cd "$(dirname "$0")"
+host=$(rustc +stable -vV | sed -n 's/^host: //p')
+cargo +stable test -p multical21-core --target "$host"
+python3 -B -m unittest discover -s tests

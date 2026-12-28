@@ -34,6 +34,7 @@ pub use esp_idf_svc::{
 };
 pub use esp_idf_sys::EspError;
 pub use log::*;
+pub use multical21_core::{MeterData, parse_frame};
 pub use serde::{Deserialize, Serialize};
 pub use tokio::{
     sync::RwLock,
@@ -81,9 +82,35 @@ pub struct MeterReading {
     pub month_start_m3: f32,
     pub flow_temp: u8,
     pub ambient_temp: u8,
-    pub info_codes: u8,
+    /// Raw 16-bit status from the meter. The alarms below are its low four bits.
+    pub info_codes: u16,
+    pub dry: bool,
+    pub reverse_flow: bool,
+    pub leak: bool,
+    pub burst: bool,
     pub timestamp: i64,
     pub timestamp_s: String,
+}
+
+impl MeterReading {
+    pub fn new(data: &MeterData, received: DateTime<Utc>) -> Self {
+        let info = data.info_codes;
+        Self {
+            total_l: data.total_l,
+            month_start_l: data.month_start_l,
+            total_m3: data.total_l as f32 / 1000.0,
+            month_start_m3: data.month_start_l as f32 / 1000.0,
+            flow_temp: data.flow_temp,
+            ambient_temp: data.ambient_temp,
+            info_codes: info.0,
+            dry: info.dry(),
+            reverse_flow: info.reverse_flow(),
+            leak: info.leak(),
+            burst: info.burst(),
+            timestamp: received.timestamp(),
+            timestamp_s: received.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -108,12 +135,6 @@ pub(crate) fn clock_is_set() -> bool {
 pub mod radio;
 pub use radio::Cc1101Radio;
 
-mod wmbus;
-pub use wmbus::*;
-
-mod multical21;
-pub use multical21::*;
-
 mod config;
 pub use config::*;
 
@@ -125,7 +146,6 @@ pub use measure::*;
 
 mod mqtt_sender;
 pub use mqtt_sender::*;
-mod mqtt_discovery;
 
 pub mod logging;
 mod ota;

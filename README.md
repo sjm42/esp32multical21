@@ -229,7 +229,7 @@ native API are disabled.
 
 Set the MQTT broker URL and enable **MQTT enabled** and **Home Assistant MQTT discovery** in Settings. Home
 Assistant's MQTT integration can then discover total water usage, the month-start reading, water and ambient
-temperatures, and uptime. Use a distinct MQTT topic prefix for each board sharing a broker. Leaving discovery off
+temperatures, uptime, and binary sensors for the leak, burst, dry, and reverse-flow alarms. Use a distinct MQTT topic prefix for each board sharing a broker. Leaving discovery off
 avoids duplicate entities when using the ESPHome integration for the same board.
 
 ## HTTP API
@@ -345,11 +345,27 @@ The same hostname is also sent in DHCP requests so most routers assign a named l
   "month_start_m3": 360.093,
   "flow_temp": 1,
   "ambient_temp": 10,
-  "info_codes": 97,
+  "info_codes": 0,
+  "dry": false,
+  "reverse_flow": false,
+  "leak": false,
+  "burst": false,
   "timestamp": 1771439618,
   "timestamp_s": "2026-02-18T18:33:38Z"
 }
 ```
+
+`info_codes` is the meter's raw 16-bit status, and the four flags are its alarms:
+
+| Field          | Bit | Meaning                                                                    |
+|----------------|-----|----------------------------------------------------------------------------|
+| `dry`          | 0   | There is no water in the meter                                             |
+| `reverse_flow` | 1   | Water flows through the meter backwards                                    |
+| `leak`         | 2   | Water has not stopped flowing for one continuous hour in the last 24 hours |
+| `burst`        | 3   | The flow has been high for half an hour                                    |
+
+Bits 4-15 hold a 3-bit duration for each alarm. Version 1.x reported part of the frame's format signature as
+`info_codes`, usually a constant such as 97. Update any automation that uses that number.
 
 The web UI polls `/uptime` and `/meter` every 30 seconds and `/status` every 10 seconds.
 
@@ -360,7 +376,7 @@ per minute:
 
 - **`{topic}/uptime`** — `{"uptime": <seconds>}`
 - **`{topic}/meter`** —
-  `{"total_l": <u32>, "month_start_l": <u32>, "total_m3": <f32>, "month_start_m3": <f32>, "flow_temp": <u8>, "ambient_temp": <u8>, "info_codes": <u8>, "timestamp": <i64>, "timestamp_s": <String>}`
+  `{"total_l": <u32>, "month_start_l": <u32>, "total_m3": <f32>, "month_start_m3": <f32>, "flow_temp": <u8>, "ambient_temp": <u8>, "info_codes": <u16>, "dry": <bool>, "reverse_flow": <bool>, "leak": <bool>, "burst": <bool>, "timestamp": <i64>, "timestamp_s": <String>}`
 
 Volumes are published both in liters and cubic meters.
 MQTT uses QoS 1 and retains `{topic}/meter`. With discovery enabled, it also retains uptime, discovery messages,
@@ -377,7 +393,7 @@ When `esphome_enable=true`, the firmware opens an ESPHome-compatible native API 
 - Responds to hello/device-info/list-entities/subscribe-states/ping/disconnect flows
 - Exposes `uptime` plus meter fields (`total_l`, `month_start_l`, `total_m3`, `month_start_m3`, temperatures, info
   codes, timestamps)
-- `timestamp_s` is exported as a text sensor; numeric fields are exported as sensors
+- `timestamp_s` is exported as a text sensor, the alarms as binary sensors, and numeric fields as sensors
 
 ESPHome native API is disabled in AP mode.
 
@@ -401,7 +417,10 @@ Over the air:
 [Preamble 0x543D] [L] [C] [M-field 2B] [A-field 6B] [CI] [CC] [ACC] [SN 4B] [Encrypted Payload] [CRC]
 
 After decryption:
-[CRC-16 2B] [CI] [Info] ... [Total Volume 4B] ... [Month-start Volume 4B] ... [Flow Temp] [Ambient Temp]
+Compact (CI 0x79):
+[CRC-16 2B] [CI] [Format signature 2B] [Long-frame CRC 2B] [Info codes 2B] [Total Volume 4B] [Month-start Volume 4B]
+[Flow Temp] [Ambient Temp]
+Long (CI 0x78): the same values from the info codes on, each preceded by its DIF/VIF header
 ```
 
 The meter ID is encoded in little-endian BCD on the wire
@@ -452,11 +471,11 @@ AP recovery mode runs the button handler, HTTP server, and the Wi-Fi access poin
 | `src/state.rs`               | `MyState` struct — shared concurrent state and LED control |
 | `src/config.rs`              | `MyConfig` struct — NVS serialization/deserialization      |
 | `src/radio.rs`               | CC1101 SPI driver — register config, packet RX             |
-| `src/wmbus.rs`               | wMBus C1 frame parsing, AES-128-CTR decryption             |
-| `src/multical21.rs`          | Kamstrup Multical 21 payload parser                        |
+| `core/src/wmbus.rs`          | wMBus C1 frame parsing, AES-128-CTR decryption             |
+| `core/src/multical21.rs`     | Kamstrup Multical 21 payload parser and alarm flags        |
 | `src/measure.rs`             | Radio RX loop — waits for networking and parses meter frames |
 | `src/mqtt_sender.rs`         | MQTT client lifecycle and publishing                       |
-| `src/mqtt_discovery.rs`      | Home Assistant discovery payloads                         |
+| `core/src/mqtt_discovery.rs` | Home Assistant discovery payloads                         |
 | `src/apiserver.rs`           | Axum HTTP routes and web administration                   |
 | `src/logging.rs`             | Serial logging and the bounded live log                    |
 | `src/ota.rs`                 | Firmware validation and streaming OTA worker              |

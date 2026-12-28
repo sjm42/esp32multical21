@@ -4,7 +4,8 @@
 This repository contains Rust firmware for ESP32 + CC1101.
 
 - `src/bin/esp32multical21.rs`: firmware entry point and task orchestration.
-- `src/*.rs`: core modules (`apiserver`, `wifi`, `mqtt`, `wmbus`, `multical21`, etc.).
+- `src/*.rs`: firmware modules (`apiserver`, `wifi`, `mqtt_sender`, `measure`, `ota`, etc.).
+- `core/`: hardware-independent code (`wmbus`, `multical21`, `mqtt_discovery`) with tests that run on the build host.
 - `templates/`: Askama HTML templates used by the web UI.
 - `.cargo/config.toml`: chip target, runner, and ESP-IDF build settings.
 - `partitions.csv`, `sdkconfig.defaults`: flash layout and ESP-IDF defaults.
@@ -38,6 +39,7 @@ Run from repository root:
 - `./make_ota_image_wroom32`: produce `firmware-wroom32.bin` for OTA/manual distribution.
 - `./docker-build.sh --c3`: Dockerized ESP32-C3 release build; add `--flash` to flash and monitor on Linux.
 - `./docker-build.sh --wroom32`: Dockerized ESP-WROOM-32 release build; add `--flash` to flash and monitor on Linux.
+- `./test_host`: run the `core/` and image-tool tests on the build host with the stable toolchain; no ESP32 needed.
 - `cargo clippy --all-targets --all-features`: lint before submitting changes.
 
 ## Toolchain & ESP-IDF Compatibility
@@ -59,13 +61,14 @@ Run from repository root:
 - Prefer small async functions and avoid large futures (Clippy threshold configured to 128 bytes).
 
 ## Testing Guidelines
-Firmware logic has inline Rust tests. Run `python3 -B -m unittest discover -s tests` for the OTA size checker.
+Run `./test_host` for every change. Tests inside `src/` compile for the ESP32 and do not run on the build host, so put
+new parsing and other pure logic in `core/`. GitHub Actions runs the host tests and builds both boards.
 For firmware changes:
 
 - Run `cargo check` and `cargo clippy --all-targets --all-features`.
 - When dependency or toolchain changes may affect Xtensa, also run `./docker-build.sh --wroom32`.
 - Validate on hardware when behavior touches radio, Wi-Fi, AP mode, button handling, LED behavior, OTA, MQTT, or ESPHome API.
-- If adding pure parsing/business logic, add inline unit tests (`#[cfg(test)]`) near the module.
+- Add inline unit tests (`#[cfg(test)]`) next to new code in `core/`.
 
 ## Commit & Pull Request Guidelines
 Recent history uses short, imperative messages (for example, `cargo update`, `Cleanup & refactoring`).
