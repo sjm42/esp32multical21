@@ -33,6 +33,11 @@
     <input type="submit" value="Unlock">
 </form>
 </section>
+<section class="panel" id="meters" hidden>
+<h2>Meters nearby</h2>
+<p id="meters-note" role="status">Listening…</p>
+<div id="meter-cards"></div>
+</section>
 <section class="panel" id="settings" hidden>
 <h2>Settings</h2>
 {% let myform = [

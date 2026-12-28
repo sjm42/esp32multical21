@@ -203,6 +203,10 @@ token to unlock administration at `http://<device-ip>/` or on the setup network.
 reading settings. Use the clear checkboxes to remove a saved Wi-Fi password or meter key. The admin interface uses
 plain HTTP, so use it on a trusted network.
 
+To find your meter, unlock administration and look at **Meters nearby**. It shows your own meter with its reading and up
+to 20 meters heard since boot, and updates as packets arrive. It also works before you have saved a meter ID and key.
+Select **Use this** to copy an ID to the settings form, then enter that meter's key and submit.
+
 Environment variables `WIFI_SSID` and `WIFI_PASS` provide build-time defaults.
 
 ## AP Mode Recovery / Local Setup
@@ -250,6 +254,7 @@ Include `admin_token` in the first settings submission.
 | GET | `/uptime` | Uptime in seconds | |
 | GET | `/status` | Wi-Fi RSSI, last valid wMBus RSSI and age, and device status | |
 | GET | `/meter` | Last decoded reading | |
+| GET | `/meters` | Own meter's reading and all meters heard since boot, with signal strength | Yes |
 | GET | `/conf` | Settings with secrets omitted | Yes |
 | POST | `/conf` | Save JSON settings and reboot | Yes |
 | GET | `/log` | Recent firmware log | Yes |
@@ -521,6 +526,7 @@ AP recovery mode runs the button handler, HTTP server, and the Wi-Fi access poin
 | `src/config.rs`              | `MyConfig` struct — NVS serialization/deserialization      |
 | `src/radio.rs`               | CC1101 SPI driver — register config, packet RX             |
 | `core/src/wmbus.rs`          | wMBus C1 frame parsing, AES-128-CTR decryption             |
+| `core/src/heard.rs`          | List of meters nearby from unencrypted frame headers     |
 | `core/src/multical21.rs`     | Kamstrup Multical 21 payload parser and alarm flags        |
 | `src/measure.rs`             | Radio RX loop — waits for networking and parses meter frames |
 | `src/mqtt_sender.rs`         | MQTT client lifecycle and publishing                       |

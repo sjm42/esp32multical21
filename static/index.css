@@ -142,7 +142,8 @@ textarea:focus {
   overflow-wrap: anywhere;
 }
 
-input[type="submit"] {
+input[type="submit"],
+button {
   margin-top: 12px;
   border: 0;
   border-radius: 9px;
@@ -156,9 +157,119 @@ input[type="submit"] {
   transition: filter 120ms ease, transform 120ms ease;
 }
 
-input[type="submit"]:hover {
+input[type="submit"]:hover,
+button:hover {
   filter: brightness(1.06);
   transform: translateY(-1px);
+}
+
+button.small {
+  margin: 0;
+  padding: 5px 12px;
+  font-size: 0.9rem;
+}
+
+#show-log {
+  margin-top: 28px;
+}
+
+#meter-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 240px), 1fr));
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.meter-card {
+  padding: 14px;
+  border: 1px solid var(--surface-border);
+  border-radius: 12px;
+  background: #fff;
+  animation: appear 400ms ease;
+}
+
+.meter-card.own {
+  grid-column: 1 / -1;
+  border-color: rgba(20, 120, 105, 0.4);
+  background: rgba(20, 120, 105, 0.07);
+}
+
+.meter-card.received {
+  animation: received 1.5s ease;
+}
+
+.meter-card header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 34px;
+}
+
+.meter-card h3 {
+  margin: 0;
+  font-size: 1.05rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.signal-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(115px, 1fr));
+  gap: 10px 14px;
+  margin: 12px 0 0;
+  padding-top: 12px;
+  border-top: 1px solid rgba(20, 120, 105, 0.2);
+}
+
+.facts dt {
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+.facts dd {
+  margin: 0;
+  font-weight: 700;
+}
+
+@keyframes appear {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+
+@keyframes received {
+  from {
+    box-shadow: 0 0 0 4px rgba(20, 120, 105, 0.45);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .meter-card,
+  .meter-card.received {
+    animation: none;
+  }
+}
+
+.signal {
+  flex: 0 1 130px;
+}
+
+.badge {
+  display: inline-block;
+  padding: 3px 10px;
+  border-radius: 999px;
+  color: #0f5a4f;
+  background: rgba(20, 120, 105, 0.14);
+  font-size: 0.85rem;
+  font-weight: 700;
 }
 
 input[type="submit"]:disabled {
@@ -172,6 +283,10 @@ form[name="esp32fw"] label,
 form[name="esp32fw"] input[type="url"] {
   display: block;
   width: 100%;
+}
+
+form[name="esp32fw"] input[type="checkbox"] + label {
+  display: inline;
 }
 
 .form-status {

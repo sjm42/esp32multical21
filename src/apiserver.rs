@@ -120,6 +120,7 @@ pub async fn run_api_server(state: SharedState) -> AppResult<()> {
         .route("/log/live", get(get_live_log))
         .route("/conf", get(get_conf).post(set_conf))
         .route("/meter", get(get_meter))
+        .route("/meters", get(get_meters))
         .route("/reset_conf", post(reset_conf))
         .route("/fw", post(update_fw))
         .route("/fw/upload", post(upload_fw))
@@ -280,6 +281,40 @@ struct SettingsRequest {
     clear_wifi_pass: bool,
     #[serde(default)]
     clear_meter_key: bool,
+}
+
+/// The configured meter's ID and reading, and all meters heard since boot. They may belong to neighbors, so only the administrator can list them.
+async fn get_meters(State(state): State<SharedState>, headers: HeaderMap) -> ApiResult<impl IntoResponse> {
+    let config = state.config.read().await;
+    require_admin(&config.admin_token_hash, &headers)?;
+    let own_id = config
+        .settings
+        .meter_id_bytes()
+        .map(|_| config.settings.meter_id.to_ascii_uppercase());
+    drop(config);
+    let reading = state.latest_data.read().await.clone();
+    let meters: Vec<_> = state
+        .heard_meters
+        .read()
+        .await
+        .iter()
+        .map(|meter| {
+            let header = &meter.header;
+            serde_json::json!({
+                "id": header.serial(),
+                "manufacturer": header.manufacturer(),
+                "multical21": header.is_multical21(),
+                "medium": header.medium(),
+                "rssi_dbm": meter.rssi_dbm,
+                "age_s": meter.last_heard.elapsed().as_secs(),
+                "packets": meter.packets,
+            })
+        })
+        .collect();
+    Ok((
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(serde_json::json!({"setup": state.ap_mode, "own_id": own_id, "reading": reading, "meters": meters})),
+    ))
 }
 
 fn token_hash(token: &str) -> [u8; 32] {

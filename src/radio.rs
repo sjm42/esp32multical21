@@ -226,6 +226,11 @@ impl<'a> Cc1101Radio<'a> {
         self.init()
     }
 
+    /// Whether a CC1101 answers on the SPI bus. An open or shorted data line reads as all ones or zeros.
+    pub fn is_present(&mut self) -> Result<bool, Cc1101RadioError> {
+        Ok(!matches!(self.read_status(CcStatus::VERSION)?, 0x00 | 0xFF))
+    }
+
     /// Wait for a wMBus packet and its RSSI in dBm. Returns `Ok(None)` on watchdog timeout.
     pub async fn wait_for_packet(&mut self, timeout_s: u64) -> Result<Option<(Vec<u8>, f32)>, Cc1101RadioError> {
         match Box::pin(timeout(Duration::from_secs(timeout_s), self.poll_gdo0())).await {
@@ -256,7 +261,7 @@ impl<'a> Cc1101Radio<'a> {
                 continue;
             }
 
-            info!("CC1101: Packet received, {} bytes", rx_bytes);
+            debug!("CC1101: Packet received, {} bytes", rx_bytes);
 
             // Read all FIFO bytes
             let mut fifo_data = vec![0u8; rx_bytes as usize];
@@ -277,14 +282,13 @@ impl<'a> Cc1101Radio<'a> {
             let sync_lo = (WMBUS_SYNC_WORD & 0xFF) as u8;
             if *received_hi != sync_hi || *received_lo != sync_lo {
                 warn!(
-                    "CC1101: Bad preamble: {:02X} {:02X} (expected {:02X} {:02X})",
+                    "CC1101: Bad preamble: {:02X} {:02X} (expected {:02X} {:02X}), {rssi_dbm:.1} dBm",
                     received_hi, received_lo, sync_hi, sync_lo
                 );
                 continue;
             }
 
             // Strip preamble, return L-field + payload
-            info!("CC1101: Valid wMBus packet, {} bytes", payload.len());
             return Ok((payload.to_vec(), rssi_dbm));
         }
     }

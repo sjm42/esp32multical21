@@ -13,6 +13,7 @@ document.addEventListener("DOMContentLoaded", function () {
     initMeter();
     updateSignals();
     window.setInterval(updateSignals, 10e3);
+    window.setInterval(updateMeters, 3e3);
 });
 
 function bindForm(name, handler) {
@@ -157,6 +158,123 @@ async function updateSignals() {
         : "wMBus signal unavailable";
 }
 
+function element(tag, className, ...children) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    node.append(...children);
+    return node;
+}
+
+function formatAge(seconds) {
+    if (seconds < 60) return `${seconds} s ago`;
+    if (seconds < 3600) return `${Math.floor(seconds / 60)} min ago`;
+    return `${Math.floor(seconds / 3600)} h ago`;
+}
+
+function fact(label, value) {
+    return element("div", "", element("dt", "", label), element("dd", "", value));
+}
+
+function readingFacts(reading) {
+    const alarms = document.createElement("span");
+    alarms.innerHTML = alarmText(reading);
+    return element("dl", "facts",
+        fact("Total", `${reading.total_m3.toFixed(3)} m³`),
+        fact("This month", `${reading.total_l - reading.month_start_l} l`),
+        fact("At month start", `${reading.month_start_m3.toFixed(3)} m³`),
+        fact("Water", `${reading.flow_temp} °C`),
+        fact("Surroundings", `${reading.ambient_temp} °C`),
+        fact("Alarms", alarms));
+}
+
+function createCard(id, own) {
+    const card = element("article", own ? "meter-card own" : "meter-card");
+    card.dataset.id = id;
+    const heading = element("h3", "", id);
+    if (own) {
+        card.append(element("header", "", heading, element("span", "badge", "Your meter")));
+    } else {
+        const use = element("button", "small", "Use this");
+        use.type = "button";
+        use.setAttribute("aria-label", `Use meter ${id}`);
+        use.addEventListener("click", () => selectMeter(id));
+        card.append(element("header", "", heading, use));
+    }
+    card.append(element("div", "card-body"));
+    return card;
+}
+
+// The card itself stays in place, so that focus and running animations survive an update.
+function updateCard(card, meter, reading) {
+    const body = card.querySelector(".card-body");
+    if (!meter) {
+        body.replaceChildren(element("p", "", "Not heard yet"));
+        return;
+    }
+    const isNew = card.dataset.packets !== String(meter.packets);
+    const wasHeard = card.dataset.packets !== undefined;
+    if (isNew) {
+        card.dataset.packets = meter.packets;
+        card.dataset.heardAt = new Date(Date.now() - meter.age_s * 1000).toLocaleString();
+    }
+    const model = meter.multical21 ? "Multical 21" : meter.manufacturer;
+    const signal = element("meter", "signal");
+    Object.assign(signal, {min: -110, max: -50, low: -95, high: -80, optimum: -50, value: meter.rssi_dbm});
+    signal.setAttribute("aria-hidden", "true");
+    body.replaceChildren(
+        element("p", "", `${model}, ${meter.medium}`),
+        element("div", "signal-row", signal, element("strong", "", `${meter.rssi_dbm.toFixed(1)} dBm`)),
+        element("p", "", `Last heard ${card.dataset.heardAt}`),
+        element("p", "", `${formatAge(meter.age_s)}, ${meter.packets} packet${meter.packets === 1 ? "" : "s"}`));
+    if (reading) body.append(readingFacts(reading));
+
+    if (isNew && wasHeard) {
+        card.classList.remove("received");
+        void card.offsetWidth; // Restart the animation.
+        card.classList.add("received");
+    }
+}
+
+async function updateMeters() {
+    if (document.getElementById("meters").hidden || document.hidden) return;
+    const note = document.getElementById("meters-note");
+    const list = document.getElementById("meter-cards");
+    try {
+        const {setup, own_id, reading, meters} = await fetchPayloadOrError("/meters", {
+            headers: authorization(), cache: "no-store",
+        });
+        const heard = new Map(meters.map((meter) => [meter.id, meter]));
+        const ids = [...heard.keys()].filter((id) => id !== own_id);
+        if (own_id && !setup) ids.unshift(own_id);
+        for (const card of [...list.children]) {
+            if (!ids.includes(card.dataset.id)) card.remove();
+        }
+        for (const id of ids) {
+            let card = [...list.children].find((node) => node.dataset.id === id);
+            if (!card) {
+                card = createCard(id, id === own_id);
+                list.append(card);
+            }
+            updateCard(card, heard.get(id), id === own_id ? reading : null);
+        }
+        const others = ids.length - (own_id ? 1 : 0);
+        if (setup) note.textContent = "The radio is off in setup mode.";
+        else if (others > 0) note.textContent = `${others} other meter${others === 1 ? "" : "s"} heard since the device started.`;
+        else note.textContent = "Listening… Other meters appear here when they are heard. This can take a few minutes.";
+    } catch (error) {
+        note.textContent = error.message;
+    }
+}
+
+function selectMeter(id) {
+    const form = document.forms.esp32cfg;
+    form.elements.namedItem("meter_id").value = id;
+    const key = form.elements.namedItem("meter_key");
+    key.scrollIntoView({block: "center", behavior: "smooth"});
+    key.focus({preventScroll: true});
+    setFormStatus(form, "busy", `Meter ${id} chosen but not saved yet. Enter its key and submit.`);
+}
+
 function authorization() {
     return adminToken ? {"Authorization": `Bearer ${adminToken}`} : {};
 }
@@ -198,11 +316,14 @@ async function handleUnlock(event) {
     try {
         await loadSettings();
         form.elements.token.value = "";
+        document.getElementById("meters").hidden = false;
+        updateMeters();
         setFormStatus(form, "ok", "Administration unlocked");
     } catch (error) {
         adminToken = "";
         document.getElementById("settings").hidden = true;
         document.getElementById("maintenance").hidden = true;
+        document.getElementById("meters").hidden = true;
         setFormStatus(form, "error", error.message);
     }
 }

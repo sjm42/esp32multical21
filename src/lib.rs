@@ -34,7 +34,7 @@ pub use esp_idf_svc::{
 };
 pub use esp_idf_sys::EspError;
 pub use log::*;
-pub use multical21_core::{MeterData, parse_frame};
+pub use multical21_core::{HeardMeters, MeterData, MeterHeader, parse_frame};
 pub use serde::{Deserialize, Serialize};
 pub use tokio::{
     sync::RwLock,

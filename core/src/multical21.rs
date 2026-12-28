@@ -1,6 +1,6 @@
 // multical21.rs — Kamstrup Multical 21 water meter data parsing
 
-use log::{info, warn};
+use log::{debug, info, warn};
 
 use crate::wmbus::crc16_en13757;
 
@@ -76,11 +76,11 @@ pub(crate) fn parse_multical21(data: &[u8]) -> Option<MeterData> {
     }
 
     let ci = *data.get(2)?;
-    info!("Multical21: CI={:02X} CRC OK", ci);
+    debug!("Multical21: CI={:02X} CRC OK", ci);
 
-    let reading = match ci {
+    match ci {
         0x79 => {
-            info!("Multical21: parsing compact dataframe (CI=0x79)");
+            debug!("Multical21: parsing compact dataframe (CI=0x79)");
             if data.len() < 19 {
                 warn!("Multical21: Compact frame too short ({} bytes)", data.len());
                 None
@@ -106,7 +106,7 @@ pub(crate) fn parse_multical21(data: &[u8]) -> Option<MeterData> {
             }
         }
         0x78 => {
-            info!("Multical21: parsing long dataframe (CI=0x78)");
+            debug!("Multical21: parsing long dataframe (CI=0x78)");
             if data.len() < 30 {
                 warn!("Multical21: Long frame too short ({} bytes)", data.len());
                 None
@@ -133,9 +133,7 @@ pub(crate) fn parse_multical21(data: &[u8]) -> Option<MeterData> {
             warn!("Multical21: Unknown CI field 0x{:02X}", ci);
             None
         }
-    };
-    info!("Multical21 parsed reading: {reading:#?}");
-    reading
+    }
 }
 
 #[cfg(test)]

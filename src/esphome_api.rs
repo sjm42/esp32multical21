@@ -184,7 +184,7 @@ async fn handle_client(state: Arc<Pin<Box<MyState>>>, mut stream: TcpStream) -> 
                     info!("ESPHome auth request ignored (password auth removed upstream)");
                 }
                 Ok(ApiMessageType::PingRequest) => {
-                    info!("ESPHome: sending ping response");
+                    debug!("ESPHome: sending ping response");
                     send_frame(&mut stream, ApiMessageType::PingResponse, &[]).await?;
                 }
                 Ok(ApiMessageType::DisconnectRequest) => {
@@ -235,9 +235,7 @@ async fn handle_client(state: Arc<Pin<Box<MyState>>>, mut stream: TcpStream) -> 
                 return Err(e.into());
             }
             Err(_) => {
-                // timeout tick
-                info!("ESPHome API: tick");
-                // continue;
+                // No request arrived, so send any new states below.
             }
         }
 
@@ -403,7 +401,7 @@ async fn send_state_updates(
 
         last_sent.insert(entity.key, value);
     }
-    info!("ESPHome: sent state updates");
+    debug!("ESPHome: sent state updates");
     Ok(())
 }
 
