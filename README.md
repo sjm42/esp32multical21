@@ -56,7 +56,7 @@ the RX FIFO reaches threshold, after which firmware reads the packet and validat
 
 ## Building & Flashing
 
-### Upgrade to 1.9.0
+### Upgrade to 1.10.0
 
 USB-flash with `./flash_c3` or `./flash_wroom32` to install this project's rollback-enabled bootloader. Use the
 updated helpers that pass the build's `bootloader.bin` explicitly. The bootloader bundled with `espflash` 4.7.0
@@ -272,7 +272,7 @@ The setting is not saved, and MQTT over TLS still verifies its broker.
 > intercept the connection. Firmware images are not signed, so the chip, project, and version checks do not prove
 > where an image came from. Use this option only on a network you trust.
 
-After the [USB bootloader upgrade](#upgrade-to-190), the firmware confirms an OTA image once the network and HTTP
+After the [USB bootloader upgrade](#upgrade-to-1100), the firmware confirms an OTA image once the network and HTTP
 listener come up. If it restarts before confirmation, the bootloader returns to the previous image.
 
 ### Live log
