@@ -88,7 +88,7 @@ macro_rules! static_handler {
     };
 }
 
-static_handler!(get_favicon, "image/vnd.microsoft.icon", "favicon.ico.gz");
+static_handler!(get_logo, "image/svg+xml", "logo.svg.gz");
 static_handler!(get_form_js, "text/javascript; charset=utf-8", "form.js.gz");
 static_handler!(get_index_css, "text/css; charset=utf-8", "index.css.gz");
 
@@ -109,7 +109,9 @@ pub async fn run_api_server(state: SharedState) -> AppResult<()> {
 
     let app = Router::new()
         .route("/", get(get_index))
-        .route("/favicon.ico", get(get_favicon))
+        .route("/logo.svg", get(get_logo))
+        // Browsers ask for this path when a page has no icon link, such as the JSON endpoints.
+        .route("/favicon.ico", get(get_logo))
         .route("/form.js", get(get_form_js))
         .route("/index.css", get(get_index_css))
         .route("/uptime", get(get_uptime))

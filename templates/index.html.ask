@@ -4,6 +4,7 @@
   <meta charset="utf-8"/>
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <title>ESP32 Multical21</title>
+  <link rel="icon" type="image/svg+xml" href="./logo.svg">
   <script src="./form.js"></script>
   <link rel="stylesheet" href="./index.css">
 </head>

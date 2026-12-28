@@ -513,7 +513,7 @@ AP recovery mode runs the button handler, HTTP server, and the Wi-Fi access poin
 | File                         | Purpose                                                    |
 |------------------------------|------------------------------------------------------------|
 | `build.rs`                   | Build metadata plus gzip compression of embedded static assets |
-| `static/`                    | Web UI static files (`favicon.ico`, `form.js`, `index.css`)   |
+| `static/`                    | Web UI static files (`logo.svg`, `form.js`, `index.css`)      |
 | `templates/`                 | Askama HTML templates                                         |
 | `src/bin/esp32multical21.rs` | Entry point, hardware init, task orchestration             |
 | `src/lib.rs`                 | Re-exports, common types, firmware/AP/LED constants        |
