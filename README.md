@@ -11,9 +11,15 @@ Runs on Tokio async runtime on top of FreeRTOS.
 
 ## Web UI
 
-The front page shows the current meter reading, station Wi-Fi RSSI, and the wMBus RSSI and age of the last
-successfully decoded reading from the configured meter. Unlock Administration with your token to change settings,
-update firmware, or open the live log.
+The **Overview** tab shows the current meter reading, station Wi-Fi RSSI, and the wMBus RSSI and age of the last
+successfully decoded reading from the configured meter. Unlock with your admin token to open the other tabs:
+
+- **Meters**: your meter and the other meters nearby, updated live
+- **Settings**: Wi-Fi, meter, MQTT, and ESPHome settings
+- **Maintenance**: firmware update and factory reset
+- **Log**: the live log
+
+Each tab has its own address. The browser keeps the token through reloads until you close its tab or select **Lock**.
 
 Askama renders the HTML from `templates/`. `build.rs` compresses the files in `static/` and embeds them in the
 firmware so the device can serve them with `Content-Encoding: gzip`.
@@ -203,7 +209,7 @@ token to unlock administration at `http://<device-ip>/` or on the setup network.
 reading settings. Use the clear checkboxes to remove a saved Wi-Fi password or meter key. The admin interface uses
 plain HTTP, so use it on a trusted network.
 
-To find your meter, unlock administration and look at **Meters nearby**. It shows your own meter with its reading and up
+To find your meter, unlock administration and open the **Meters** tab. It shows your own meter with its reading and up
 to 20 meters heard since boot, and updates as packets arrive. It also works before you have saved a meter ID and key.
 Select **Use this** to copy an ID to the settings form, then enter that meter's key and submit.
 
@@ -250,11 +256,11 @@ Include `admin_token` in the first settings submission.
 
 | Method | Path | Purpose | Admin |
 |--------|------|---------|-------|
-| GET | `/` | Web UI | |
+| GET | `/`, `/meters`, `/settings`, `/maintenance`, `/live-log` | Web UI, one address for each tab | |
 | GET | `/uptime` | Uptime in seconds | |
 | GET | `/status` | Wi-Fi RSSI, last valid wMBus RSSI and age, and device status | |
 | GET | `/meter` | Last decoded reading | |
-| GET | `/meters` | Own meter's reading and all meters heard since boot, with signal strength | Yes |
+| GET | `/nearby` | Own meter's reading and all meters heard since boot, with signal strength | Yes |
 | GET | `/conf` | Settings with secrets omitted | Yes |
 | POST | `/conf` | Save JSON settings and reboot | Yes |
 | GET | `/log` | Recent firmware log | Yes |
@@ -266,7 +272,7 @@ Include `admin_token` in the first settings submission.
 ## OTA Firmware Update
 
 Use `./make_ota_image_c3` or `./make_ota_image_wroom32` to create an image and check that it fits both 1,984 KiB
-OTA slots. In Maintenance, upload the binary or enter its HTTP(S) URL. The device checks the image's chip, project,
+OTA slots. In the **Maintenance** tab, upload the binary or enter its HTTP(S) URL. The device checks the image's chip, project,
 and version before writing to the inactive slot. MQTT pauses to free memory during the update and resumes if the
 update fails. The status and both log endpoints stay available during the update.
 
@@ -319,7 +325,7 @@ mv keys/ota_signing_key.pem keys/ota_public_key.der ~/old-ota-key/
 python3 sign_ota_image.py firmware-c3.bin ~/old-ota-key/ota_signing_key.pem ~/old-ota-key/ota_public_key.der
 ```
 
-Install `firmware-c3.bin` in Maintenance as usual. For an ESP-WROOM-32, use `./make_ota_image_wroom32` and
+Install `firmware-c3.bin` in the **Maintenance** tab as usual. For an ESP-WROOM-32, use `./make_ota_image_wroom32` and
 `firmware-wroom32.bin`. The web UI then shows **OTA signature not required**, and later images need no signature.
 Keep the old key until every device that requires it has been updated.
 
@@ -331,7 +337,7 @@ install it.
 
 ### Live log
 
-Unlock Maintenance and select **Start live log**, or follow it from a terminal.
+Unlock administration, open the **Log** tab, and select **Start live log**, or follow it from a terminal.
 
 ```bash
 curl --no-buffer -H "Authorization: Bearer $TOKEN" http://esp32multical21.local/log/live
@@ -421,7 +427,8 @@ The same hostname is also sent in DHCP requests so most routers assign a named l
 Bits 4-15 hold a 3-bit duration for each alarm. Version 1.x reported part of the frame's format signature as
 `info_codes`, usually a constant such as 97. Update any automation that uses that number.
 
-The web UI polls `/uptime` and `/meter` every 30 seconds and `/status` every 10 seconds.
+The web UI polls `/meter` every 30 seconds, `/status` every 10 seconds, and `/nearby` every 3 seconds while the
+**Meters** tab is open.
 
 ## MQTT
 

@@ -15,6 +15,10 @@
   box-sizing: border-box;
 }
 
+[hidden] {
+  display: none !important;
+}
+
 body {
   margin: 0;
   min-height: 100vh;
@@ -28,8 +32,171 @@ body {
 .app {
   max-width: 880px;
   margin: 0 auto;
+}
+
+.masthead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 10px;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: inherit;
+  text-decoration: none;
+}
+
+.brand b {
+  display: block;
+  font-size: 1.5rem;
+  line-height: 1.15;
+}
+
+.brand small {
+  color: var(--muted);
+}
+
+.session {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.badges .badge::before {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 7px;
+  border-radius: 50%;
+  background: currentColor;
+  content: "";
+}
+
+.badges .badge {
+  border: 1px solid var(--surface-border);
+  color: var(--muted);
+  background: #fff;
+}
+
+.badges .badge[data-state="on"] {
+  color: #1d7a3a;
+}
+
+.badges .badge[data-state="warn"] {
+  color: #95580a;
+}
+
+.badges .badge[data-state="bad"] {
+  color: var(--danger);
+}
+
+form[name="esp32admin"] {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  max-width: 310px;
+  margin: 0;
+}
+
+form[name="esp32admin"] input {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+}
+
+form[name="esp32admin"] input[type="submit"] {
+  flex: none;
+}
+
+form[name="esp32admin"] .form-status {
+  width: 100%;
+  margin: 0;
+}
+
+.tabs {
+  display: flex;
+  overflow-x: auto;
+  margin-bottom: 18px;
+  border-bottom: 1px solid var(--surface-border);
+}
+
+.tabs a {
+  padding: 10px 13px;
+  border-bottom: 3px solid transparent;
+  color: inherit;
+  font-weight: 700;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.tabs a:hover {
+  color: var(--accent);
+}
+
+.tabs a[aria-current="page"] {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.brand:focus-visible,
+.tabs a:focus-visible,
+button:focus-visible,
+input[type="submit"]:focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: -3px;
+}
+
+#notice {
+  margin: 0 0 14px;
+  padding: 10px 14px;
+  border-radius: 9px;
+  color: #fff;
+  background: #153640;
+}
+
+#tab-overview .panel + .panel {
+  margin-top: 14px;
+}
+
+.total {
+  margin: 0;
+  color: var(--text);
+  font-size: 2.8rem;
+  font-weight: 700;
+  line-height: 1.15;
+  font-variant-numeric: tabular-nums;
+}
+
+.total small {
+  font-size: 1.4rem;
+}
+
+.device {
   display: grid;
-  gap: 14px;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 5px 18px;
+  margin: 0;
+}
+
+.device dt {
+  color: var(--muted);
+}
+
+.device dd {
+  margin: 0;
+  overflow-wrap: anywhere;
 }
 
 .panel {
@@ -66,16 +233,6 @@ p {
 p.warning,
 .alarm {
   color: #a12b2b;
-}
-
-#uptime,
-#meter {
-  margin-top: 8px;
-  padding: 10px 12px;
-  border-radius: 10px;
-  background: rgba(20, 120, 105, 0.07);
-  border: 1px solid rgba(20, 120, 105, 0.18);
-  overflow-x: auto;
 }
 
 form {
@@ -135,8 +292,8 @@ textarea:focus {
   box-shadow: 0 0 0 3px rgba(21, 121, 106, 0.16);
 }
 
-#log {
-  max-height: 24rem;
+#log-lines {
+  max-height: 65vh;
   overflow: auto;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -167,10 +324,6 @@ button.small {
   margin: 0;
   padding: 5px 12px;
   font-size: 0.9rem;
-}
-
-#show-log {
-  margin-top: 28px;
 }
 
 #meter-cards {
@@ -317,8 +470,10 @@ form[name="esp32fw"] input[type="checkbox"] + label {
   color: #7d2929;
 }
 
-.danger h2 {
-  color: var(--danger);
+form.danger {
+  margin-top: 22px;
+  padding-top: 10px;
+  border-top: 1px solid var(--surface-border);
 }
 
 .danger input[type="submit"] {
@@ -332,6 +487,23 @@ form[name="esp32fw"] input[type="checkbox"] + label {
 
   .panel {
     padding: 14px 12px;
+  }
+
+  .session {
+    align-items: stretch;
+    width: 100%;
+  }
+
+  .session .small {
+    align-self: flex-start;
+  }
+
+  form[name="esp32admin"] {
+    max-width: none;
+  }
+
+  .tabs a {
+    padding-inline: 9px;
   }
 
   form[name="esp32cfg"] table,

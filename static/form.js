@@ -1,6 +1,15 @@
 // form.js for esp32multical21
 
-let adminToken = "";
+const TOKEN_KEY = "esp32multical21.token";
+const PATHS = {
+    overview: "/", meters: "/meters", settings: "/settings", maintenance: "/maintenance", log: "/live-log",
+};
+const ALL_TABS = Object.keys(PATHS);
+
+// Kept until this browser tab closes, so that a reload stays unlocked.
+let adminToken = sessionStorage.getItem(TOKEN_KEY) ?? "";
+let settingsLoaded = false;
+let openTabs = adminToken ? ALL_TABS : ["overview"];
 let liveLog = null;
 
 document.addEventListener("DOMContentLoaded", function () {
@@ -9,12 +18,48 @@ document.addEventListener("DOMContentLoaded", function () {
     bindForm("esp32fw", handleFwSubmit);
     bindForm("esp32reset", handleReset);
     document.getElementById("show-log").addEventListener("click", showLog);
-    initUptime();
+    document.getElementById("lock").addEventListener("click", lock);
+    for (const link of document.querySelectorAll("a[data-tab]")) {
+        link.addEventListener("click", (event) => {
+            if (event.ctrlKey || event.metaKey || event.shiftKey) return;
+            event.preventDefault();
+            openTab(link.dataset.tab);
+        });
+    }
+    window.addEventListener("popstate", showTab);
+    showTab();
     initMeter();
-    updateSignals();
-    window.setInterval(updateSignals, 10e3);
+    updateStatus();
+    window.setInterval(updateStatus, 10e3);
     window.setInterval(updateMeters, 3e3);
 });
+
+function openTab(id) {
+    if (window.location.pathname !== PATHS[id]) window.history.pushState(null, "", PATHS[id]);
+    showTab();
+}
+
+// The address names the tab, so the back button, reloads, and bookmarks work.
+function showTab() {
+    const wanted = ALL_TABS.find((id) => PATHS[id] === window.location.pathname) ?? "overview";
+    const active = openTabs.includes(wanted) ? wanted : "overview";
+    for (const id of ALL_TABS) {
+        document.getElementById(`tab-${id}`).hidden = id !== active;
+        const link = document.querySelector(`.tabs a[data-tab="${id}"]`);
+        link.hidden = !openTabs.includes(id);
+        if (id === active) link.setAttribute("aria-current", "page");
+        else link.removeAttribute("aria-current");
+    }
+    const notice = document.getElementById("notice");
+    notice.hidden = active === wanted;
+    notice.textContent = "Unlock with the admin token to open that page.";
+    if (active === "meters") updateMeters();
+}
+
+function setOpenTabs(tabs) {
+    openTabs = tabs;
+    showTab();
+}
 
 function bindForm(name, handler) {
     const form = document.querySelector(`form[name='${name}']`);
@@ -70,28 +115,11 @@ async function fetchPayloadOrError(url, options) {
     }
 
     if (!response.ok || payload.ok === false) {
-        throw new Error(payload.message || `Request failed (${response.status})`);
+        const error = new Error(payload.message || `Request failed (${response.status})`);
+        error.status = response.status;
+        throw error;
     }
     return payload;
-}
-
-async function updateUptime() {
-    const node = document.getElementById("uptime");
-    if (!node) return;
-
-    try {
-        const response = await fetch("/uptime");
-        const json = await response.json();
-        node.textContent = `Uptime: ${json.uptime} s`;
-    } catch (_error) {
-        node.textContent = "Uptime unavailable";
-    }
-}
-
-function initUptime() {
-    if (!document.getElementById("uptime")) return;
-    updateUptime();
-    window.setInterval(updateUptime, 30e3);
 }
 
 function alarmText(reading) {
@@ -103,38 +131,35 @@ function alarmText(reading) {
 
 async function updateMeter() {
     const node = document.getElementById("meter");
-    if (!node) return;
-
     try {
         const response = await fetch("/meter");
-        const json = await response.json();
-        if (json.total_m3 !== undefined) {
-            node.innerHTML = "<table>" +
-                "<tr><td>Total:</td><td>" + json.total_m3.toFixed(3) + " m3 (" + json.total_l + " l)</td></tr>" +
-                "<tr><td>Month start:</td><td>" + json.month_start_m3.toFixed(3) + " m3 (" + json.month_start_l + " l)</td></tr>" +
-                "<tr><td>Flow temp:</td><td>" + json.flow_temp + " &deg;C</td></tr>" +
-                "<tr><td>Ambient temp:</td><td>" + json.ambient_temp + " &deg;C</td></tr>" +
-                "<tr><td>Meter alarms:</td><td>" + alarmText(json) + "</td></tr>" +
-                "<tr><td>Timestamp:</td><td>" + json.timestamp + "</td></tr>" +
-                "<tr><td>Data received at:</td><td>" + json.timestamp_s + "</td></tr>" +
-                "</table>";
-        } else {
-            node.innerHTML = "<p>No meter reading yet</p>";
+        const reading = await response.json();
+        if (reading.total_m3 === undefined) {
+            node.replaceChildren(element("p", "", "No reading yet. Meters usually send one every minute or two."));
+            return;
         }
+        const received = new Date(reading.timestamp * 1000).toLocaleString();
+        node.replaceChildren(
+            element("p", "total", reading.total_m3.toFixed(3), element("small", "", " m³")),
+            element("p", "", `Received ${received}`),
+            readingFacts(reading, false));
     } catch (_error) {
-        node.innerHTML = "<p>Error fetching meter data</p>";
+        node.replaceChildren(element("p", "", "The reading is not available right now."));
     }
 }
 
 function initMeter() {
-    if (!document.getElementById("meter")) return;
     updateMeter();
     window.setInterval(updateMeter, 30e3);
 }
 
-async function updateSignals() {
-    const wifi = document.getElementById("wifi-signal");
-    const wmbus = document.getElementById("wmbus-signal");
+function setBadge(id, state, text) {
+    const badge = document.getElementById(id);
+    badge.dataset.state = state;
+    if (badge.textContent !== text) badge.textContent = text;
+}
+
+async function updateStatus() {
     let status;
     try {
         const response = await fetch("/status", {cache: "no-store"});
@@ -142,20 +167,36 @@ async function updateSignals() {
     } catch (_error) {
         // A dropped request may indicate that station Wi-Fi is down.
     }
-    wifi.textContent = Number.isFinite(status?.wifi_rssi_dbm)
-        ? `Wi-Fi signal: ${status.wifi_rssi_dbm} dBm`
-        : "Wi-Fi signal unavailable";
-    document.getElementById("update-state").hidden = !status?.updating;
-    if (status?.setup && !status.admin_token_set && document.getElementById("settings").hidden) {
+    if (!status) setBadge("mode-badge", "bad", "Offline");
+    else if (status.updating) setBadge("mode-badge", "warn", "Updating");
+    else if (status.setup) setBadge("mode-badge", "warn", "Setup mode");
+    else setBadge("mode-badge", "on", "Online");
+
+    const show = (id, text) => { document.getElementById(id).textContent = text; };
+    show("wifi-signal", Number.isFinite(status?.wifi_rssi_dbm) ? `${status.wifi_rssi_dbm} dBm` : "–");
+    show("wmbus-signal", status?.wmbus
+        ? `${status.wmbus.rssi_dbm.toFixed(1)} dBm, ${formatAge(status.wmbus.age_s)}`
+        : "not heard yet");
+    show("uptime", status ? formatDuration(status.uptime_s) : "–");
+    show("heap", status ? `${Math.round(status.heap_free / 1024)} KiB` : "–");
+
+    if (status?.setup && !status.admin_token_set && !openTabs.includes("settings")) {
         try {
-            await loadSettings(true);
+            await loadSettings();
+            document.forms.esp32admin.hidden = true;
+            setOpenTabs(["overview", "settings"]);
+            openTab("settings");
         } catch (_error) {
             // Retry on the next status refresh.
         }
+    } else if (adminToken && !settingsLoaded && status && !status.updating) {
+        // After a reload, or when the device was busy.
+        try {
+            await unlock();
+        } catch (error) {
+            setFormStatus(document.forms.esp32admin, "error", error.message);
+        }
     }
-    wmbus.textContent = status?.wmbus
-        ? `wMBus signal: ${status.wmbus.rssi_dbm} dBm (${status.wmbus.age_s} s ago)`
-        : "wMBus signal unavailable";
 }
 
 function element(tag, className, ...children) {
@@ -163,6 +204,13 @@ function element(tag, className, ...children) {
     if (className) node.className = className;
     node.append(...children);
     return node;
+}
+
+function formatDuration(seconds) {
+    const [days, hours, minutes] = [seconds / 86400, seconds / 3600 % 24, seconds / 60 % 60].map(Math.floor);
+    if (days) return `${days} d ${hours} h`;
+    if (hours) return `${hours} h ${minutes} min`;
+    return minutes ? `${minutes} min` : `${seconds} s`;
 }
 
 function formatAge(seconds) {
@@ -175,11 +223,11 @@ function fact(label, value) {
     return element("div", "", element("dt", "", label), element("dd", "", value));
 }
 
-function readingFacts(reading) {
+function readingFacts(reading, withTotal = true) {
     const alarms = document.createElement("span");
     alarms.innerHTML = alarmText(reading);
     return element("dl", "facts",
-        fact("Total", `${reading.total_m3.toFixed(3)} m³`),
+        ...(withTotal ? [fact("Total", `${reading.total_m3.toFixed(3)} m³`)] : []),
         fact("This month", `${reading.total_l - reading.month_start_l} l`),
         fact("At month start", `${reading.month_start_m3.toFixed(3)} m³`),
         fact("Water", `${reading.flow_temp} °C`),
@@ -236,11 +284,11 @@ function updateCard(card, meter, reading) {
 }
 
 async function updateMeters() {
-    if (document.getElementById("meters").hidden || document.hidden) return;
+    if (document.getElementById("tab-meters").hidden || document.hidden) return;
     const note = document.getElementById("meters-note");
     const list = document.getElementById("meter-cards");
     try {
-        const {setup, own_id, reading, meters} = await fetchPayloadOrError("/meters", {
+        const {setup, own_id, reading, meters} = await fetchPayloadOrError("/nearby", {
             headers: authorization(), cache: "no-store",
         });
         const heard = new Map(meters.map((meter) => [meter.id, meter]));
@@ -267,6 +315,7 @@ async function updateMeters() {
 }
 
 function selectMeter(id) {
+    openTab("settings");
     const form = document.forms.esp32cfg;
     form.elements.namedItem("meter_id").value = id;
     const key = form.elements.namedItem("meter_key");
@@ -279,7 +328,13 @@ function authorization() {
     return adminToken ? {"Authorization": `Bearer ${adminToken}`} : {};
 }
 
-async function loadSettings(enroll = false) {
+// Until the device's settings are in the form, submitting it would replace them with defaults.
+function setSettingsLoaded(loaded) {
+    settingsLoaded = loaded;
+    document.querySelector("form[name='esp32cfg'] input[type='submit']").disabled = !loaded;
+}
+
+async function loadSettings() {
     const response = await fetchPayloadOrError("/conf", {headers: authorization(), cache: "no-store"});
     const form = document.forms.esp32cfg;
     for (const [name, value] of Object.entries(response.config)) {
@@ -299,31 +354,50 @@ async function loadSettings(enroll = false) {
     }
     const token = form.elements.namedItem("admin_token");
     token.value = "";
-    token.required = enroll && response.enroll;
+    token.required = response.enroll;
     token.placeholder = token.required ? "At least 16 characters" : "Leave blank to keep";
-    document.getElementById("settings").hidden = false;
-    document.getElementById("maintenance").hidden = response.enroll;
-    if (response.enroll) {
-        document.forms.esp32admin.hidden = true;
+    setSettingsLoaded(true);
+}
+
+async function unlock() {
+    try {
+        await loadSettings();
+    } catch (error) {
+        // Keep the token when the device is only busy or unreachable.
+        if (error.status === 401) lock();
+        throw error;
     }
+    sessionStorage.setItem(TOKEN_KEY, adminToken);
+    const form = document.forms.esp32admin;
+    form.elements.token.value = "";
+    form.hidden = true;
+    setFormStatus(form, "", "");
+    document.getElementById("lock").hidden = false;
+    setBadge("access-badge", "on", "Admin");
+    setOpenTabs(ALL_TABS);
+}
+
+function lock() {
+    liveLog?.abort();
+    adminToken = "";
+    sessionStorage.removeItem(TOKEN_KEY);
+    document.forms.esp32cfg.reset();
+    setSettingsLoaded(false);
+    document.getElementById("meter-cards").replaceChildren();
+    document.getElementById("log-lines").textContent = "";
+    document.forms.esp32admin.hidden = false;
+    document.getElementById("lock").hidden = true;
+    setBadge("access-badge", "off", "Locked");
+    setOpenTabs(["overview"]);
 }
 
 async function handleUnlock(event) {
     event.preventDefault();
-    liveLog?.abort();
     const form = event.currentTarget;
-    adminToken = form.elements.token.value;
+    adminToken = form.elements.token.value.trim();
     try {
-        await loadSettings();
-        form.elements.token.value = "";
-        document.getElementById("meters").hidden = false;
-        updateMeters();
-        setFormStatus(form, "ok", "Administration unlocked");
+        await unlock();
     } catch (error) {
-        adminToken = "";
-        document.getElementById("settings").hidden = true;
-        document.getElementById("maintenance").hidden = true;
-        document.getElementById("meters").hidden = true;
         setFormStatus(form, "error", error.message);
     }
 }
@@ -398,7 +472,7 @@ async function showLog() {
     liveLog = controller;
     const button = document.getElementById("show-log");
     const status = document.getElementById("log-status");
-    const output = document.getElementById("log");
+    const output = document.getElementById("log-lines");
     button.textContent = "Stop live log";
     status.hidden = false;
     status.textContent = "Connecting…";

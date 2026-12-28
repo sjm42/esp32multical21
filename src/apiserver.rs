@@ -109,6 +109,11 @@ pub async fn run_api_server(state: SharedState) -> AppResult<()> {
 
     let app = Router::new()
         .route("/", get(get_index))
+        // Each tab of the web UI has its own address. The script shows the tab that the address names.
+        .route("/meters", get(get_index))
+        .route("/settings", get(get_index))
+        .route("/maintenance", get(get_index))
+        .route("/live-log", get(get_index))
         .route("/logo.svg", get(get_logo))
         // Browsers ask for this path when a page has no icon link, such as the JSON endpoints.
         .route("/favicon.ico", get(get_logo))
@@ -120,7 +125,7 @@ pub async fn run_api_server(state: SharedState) -> AppResult<()> {
         .route("/log/live", get(get_live_log))
         .route("/conf", get(get_conf).post(set_conf))
         .route("/meter", get(get_meter))
-        .route("/meters", get(get_meters))
+        .route("/nearby", get(get_nearby))
         .route("/reset_conf", post(reset_conf))
         .route("/fw", post(update_fw))
         .route("/fw/upload", post(upload_fw))
@@ -284,7 +289,7 @@ struct SettingsRequest {
 }
 
 /// The configured meter's ID and reading, and all meters heard since boot. They may belong to neighbors, so only the administrator can list them.
-async fn get_meters(State(state): State<SharedState>, headers: HeaderMap) -> ApiResult<impl IntoResponse> {
+async fn get_nearby(State(state): State<SharedState>, headers: HeaderMap) -> ApiResult<impl IntoResponse> {
     let config = state.config.read().await;
     require_admin(&config.admin_token_hash, &headers)?;
     let own_id = config
