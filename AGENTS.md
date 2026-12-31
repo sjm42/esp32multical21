@@ -17,6 +17,8 @@ This repository contains Rust firmware for ESP32 + CC1101.
 - AP mode is requested by a short press of the board button and comes up as SSID `esp32multical21` on `10.42.42.1/24`.
 - A long press of about 5 seconds performs factory reset; while held, the LED blinks, and once factory reset starts the LED stays on until reboot.
 - In AP mode, the local HTTP config UI stays available, while meter reading, MQTT, and ESPHome API are disabled.
+- In station mode, the radio can discover nearby meter IDs before a meter ID and key are configured. The HTTP API
+  exposes the bounded list at admin-protected `GET /nearby`, and `/meters` serves the web UI tab.
 - USB flashing uses the build's rollback-enabled bootloader via `flash_runner`, clears `otadata`, and preserves NVS.
 - On boot the firmware reads `cfg_v2` and falls back to `cfg`.
 - OTA downloads verify HTTPS certificates by default. `insecure=true` on `POST /fw` skips this for one download through
@@ -29,7 +31,8 @@ This repository contains Rust firmware for ESP32 + CC1101.
 ## Build, Test, and Development Commands
 Run from repository root:
 
-- `source env.sh`: set build-time defaults (`MCU`, `WIFI_SSID`, `WIFI_PASS`); HTTP listens on fixed port 80.
+- `source ./env.sh && export WIFI_SSID WIFI_PASS` loads optional Wi-Fi defaults for native builds. The board helpers
+  select the target, and HTTP listens on port 80.
 - `cargo build`: debug build for configured target.
 - `cargo build -r`: release build (size-optimized, LTO enabled).
 - `cargo run -r -- --baud 921600`: build, flash, and open monitor via `espflash`.
@@ -72,6 +75,17 @@ For firmware changes:
 - When dependency or toolchain changes may affect Xtensa, also run `./docker-build.sh --wroom32`.
 - Validate on hardware when behavior touches radio, Wi-Fi, AP mode, button handling, LED behavior, OTA, MQTT, or ESPHome API.
 - Add inline unit tests (`#[cfg(test)]`) next to new code in `core/`.
+
+## Changelog Maintenance
+
+- Update the **Unreleased** section in `CHANGELOG.md` in the same change as any meaningful update to firmware
+  behavior, APIs, supported hardware, build or upgrade workflows, or user-facing documentation.
+- Check the actual code and documentation diffs as well as the commit messages. Record what changed for users, and
+  call out compatibility changes, required upgrade steps, and significant dependency or toolchain updates.
+- Group routine `Cargo.lock` refreshes into a short summary. Use commit or comparison links where they help readers
+  trace changes.
+- When preparing a release, move the relevant **Unreleased** entries into a dated section using the firmware version
+  from `Cargo.toml`. Keep the newest release first and leave **Unreleased** ready for the next change.
 
 ## Commit & Pull Request Guidelines
 Recent history uses short, imperative messages (for example, `cargo update`, `Cleanup & refactoring`).

@@ -7,6 +7,8 @@ The firmware also provides a fixed AP-mode recovery/configuration path for local
 
 Runs on Tokio async runtime on top of FreeRTOS.
 
+Firmware changes and upgrade milestones are recorded in the [changelog](CHANGELOG.md).
+
 ![Kamstrup Multical 21 meter](images/multical-21.png)
 
 ## Web UI
@@ -56,17 +58,17 @@ firmware so the device can serve them with `Content-Encoding: gzip`.
 | GPIO2  | Onboard LED (active high)            |
 | GPIO0  | Factory settings button (active low) |
 
-The CC1101 is configured for wMBus C1 mode: 868.949708 MHz, 2-FSK modulation, sync word `0x543D`,
-48-byte packets. `GDO0` is polled in software; with `IOCFG0=0x01` and `FIFOTHR=0x01`, it rises when
-the RX FIFO reaches threshold, after which firmware reads the packet and validates sync bytes.
+The CC1101 receives wMBus C1 telegrams at 868.949708 MHz with 2-FSK modulation and sync word `0x543D`.
+The firmware polls `GDO0`. With `IOCFG0=0x01` and `FIFOTHR=0x01`, it rises when the RX FIFO reaches its threshold.
+The firmware then reads the packet and validates the sync bytes.
 
 ## Building & Flashing
 
 ### Upgrade to 2.0
 
 Version 2.0 corrects `info_codes` and adds alarm flags. Update any automation that uses `info_codes`, as described
-under [Meter Reading Response](#meter-reading-response). Settings carry over from 1.x, and version 1.9.0 or later
-can install 2.0 [over the air](#ota-firmware-update).
+under [Meter Reading Response](#meter-reading-response). Devices running 1.9.0 or 1.10.0 can install 2.0
+[over the air](#ota-firmware-update) and keep their settings.
 
 If you last flashed over USB with a version before 1.10.0, do it once more with `./flash_c3` or `./flash_wroom32` to
 install this project's rollback-enabled bootloader. Since 1.10.0, the helpers pass the build's `bootloader.bin`
@@ -76,9 +78,10 @@ reports `ESP-IDF v6.1.1`.
 The flash helpers write the firmware and existing partition table, clear `otadata` to reset slot selection, and
 preserve the separate NVS settings partition.
 
-The firmware loads your existing Wi-Fi, meter, MQTT, and ESPHome settings. If you have yet to set an admin token,
-briefly press BOOT after flashing, open the [setup access point](#ap-mode-recovery--local-setup), and save a token.
-Leave saved credentials blank in the form to keep their current values.
+The firmware loads settings from `cfg_v2` or imports a compatible legacy `cfg` record, such as one saved by 1.8.0.
+If you have yet to set an admin token, briefly press BOOT after flashing, open the
+[setup access point](#ap-mode-recovery--local-setup), and save a token. Leave credential fields blank in the form
+to keep their current values.
 
 ### Docker Build and Flash (no local Rust required)
 
@@ -108,8 +111,8 @@ The serial device must exist on the host, and the current user must be able to r
 serial passthrough path is not supported by this helper on Docker Desktop for macOS or Windows; building still works,
 but flashing requires a Linux Docker host or separately configured USB/serial forwarding.
 
-The build caches Cargo downloads in the named Docker volume `esp32-cargo-cache`; ESP-IDF-managed tools remain in the
-ignored workspace directory `.embuild/`. If present, `docker-build.sh` sources `env.sh` and passes
+The build caches Cargo downloads in the named Docker volume `esp32-cargo-cache`. ESP-IDF-managed tools remain in
+the ignored workspace directory `.embuild/`. If present, `docker-build.sh` sources `env.sh` and passes
 `WIFI_SSID` and `WIFI_PASS` into the build container. The Docker image otherwise defaults to `WIFI_SSID=internet`
 and an empty `WIFI_PASS`.
 
@@ -162,10 +165,11 @@ components, regenerate `components_esp32.lock` and `components_esp32c3.lock`.
 
 ### Utility Scripts
 
-Optional helper environment file:
+If you use an `env.sh` file for native builds, load and export the Wi-Fi defaults before running the helpers:
 
 ```bash
-. env.sh   # WIFI_SSID/WIFI_PASS defaults for build-time config
+. ./env.sh
+export WIFI_SSID WIFI_PASS
 ```
 
 The repository provides hardware-specific helpers:
@@ -178,6 +182,9 @@ The repository provides hardware-specific helpers:
 ./make_ota_image_wroom32               # Build release OTA image -> firmware-wroom32.bin
 ```
 
+Run `./test_host` to test the hardware-independent Rust code and Python image tools with the stable Rust toolchain
+and Python 3.
+
 ## Configuration
 
 Device configuration is persisted in NVS (Non-Volatile Storage) as a single Postcard-serialized blob
@@ -186,8 +193,8 @@ leaves that copy available to the previous OTA slot. An erased board starts with
 
 | Parameter        | Description                           | Default                  |
 |------------------|---------------------------------------|--------------------------|
-| `wifi_ssid`      | WiFi SSID                             | from `env.sh`            |
-| `wifi_pass`      | WiFi password                         | from `env.sh` / empty    |
+| `wifi_ssid`      | Wi-Fi SSID                            | `WIFI_SSID` or `internet` |
+| `wifi_pass`      | Wi-Fi password                        | `WIFI_PASS` or empty     |
 | `wifi_wpa2ent`   | Use WPA2-Enterprise auth              | false                    |
 | `wifi_username`  | WPA2-Enterprise username/identity     | (empty)                  |
 | `v4dhcp`         | Use DHCP                              | true                     |
@@ -204,14 +211,17 @@ leaves that copy available to the previous OTA slot. An erased board starts with
 | `meter_key`      | AES-128 decryption key (32 hex chars) | (empty)                  |
 
 For first-time setup, briefly press BOOT, join `esp32multical21`, and open `http://10.42.42.1/`. Choose an admin
-token of at least 16 characters, enter your settings, and save. The board reboots into station mode. Use the same
-token to unlock administration at `http://<device-ip>/` or on the setup network. Saved secrets are omitted when
-reading settings. Use the clear checkboxes to remove a saved Wi-Fi password or meter key. The admin interface uses
-plain HTTP, so use it on a trusted network.
+token of 16 to 128 printable ASCII characters without spaces, enter your settings, and save. The board reboots
+into station mode. Use the same token to unlock administration at `http://<device-ip>/` or on the setup network.
+Settings responses omit the Wi-Fi password, meter key, and MQTT broker URL. Blank fields preserve saved values.
+Use the clear checkboxes to remove a saved Wi-Fi password or meter key. The admin interface uses plain HTTP, so
+use it on a trusted network.
 
-To find your meter, unlock administration and open the **Meters** tab. It shows your own meter with its reading and up
-to 20 meters heard since boot, and updates as packets arrive. It also works before you have saved a meter ID and key.
-Select **Use this** to copy an ID to the settings form, then enter that meter's key and submit.
+To find your meter, connect the board to Wi-Fi in station mode, unlock administration, and open **Meters**. The tab
+shows the configured meter with its reading and refreshes the list of heard meters every three seconds while the tab
+is visible. The radio tracks up to 20 meter IDs and drops the least recently heard entry when a new one arrives and
+the list is full. Discovery works before you save a meter ID and key. Select **Use this** to copy an ID to Settings,
+then enter that meter's key and save.
 
 Environment variables `WIFI_SSID` and `WIFI_PASS` provide build-time defaults.
 
@@ -260,7 +270,7 @@ Include `admin_token` in the first settings submission.
 | GET | `/uptime` | Uptime in seconds | |
 | GET | `/status` | Wi-Fi RSSI, last valid wMBus RSSI and age, and device status | |
 | GET | `/meter` | Last decoded reading | |
-| GET | `/nearby` | Own meter's reading and all meters heard since boot, with signal strength | Yes |
+| GET | `/nearby` | Configured meter's reading and up to 20 heard meters, with signal strength | Yes |
 | GET | `/conf` | Settings with secrets omitted | Yes |
 | POST | `/conf` | Save JSON settings and reboot | Yes |
 | GET | `/log` | Recent firmware log | Yes |
@@ -269,17 +279,53 @@ Include `admin_token` in the first settings submission.
 | POST | `/fw` | Download firmware from form field `url`, with optional HTTPS trust from `ca_pem`, or `insecure=true` to accept any certificate | Yes |
 | POST | `/fw/upload` | Write a firmware image supplied as the raw request body | Yes |
 
+### Meter Reading Response
+
+```json
+{
+  "total_l": 362705,
+  "month_start_l": 360093,
+  "total_m3": 362.705,
+  "month_start_m3": 360.093,
+  "flow_temp": 1,
+  "ambient_temp": 10,
+  "info_codes": 0,
+  "dry": false,
+  "reverse_flow": false,
+  "leak": false,
+  "burst": false,
+  "timestamp": 1771439618,
+  "timestamp_s": "2026-02-18T18:33:38Z"
+}
+```
+
+`info_codes` is the meter's raw 16-bit status, and the four flags are its alarms:
+
+| Field          | Bit | Meaning                                                                    |
+|----------------|-----|----------------------------------------------------------------------------|
+| `dry`          | 0   | There is no water in the meter                                             |
+| `reverse_flow` | 1   | Water flows through the meter backwards                                    |
+| `leak`         | 2   | Water has not stopped flowing for one continuous hour in the last 24 hours |
+| `burst`        | 3   | The flow has been high for half an hour                                    |
+
+Bits 4-15 hold a 3-bit duration for each alarm. Version 1.x reported part of the frame's format signature as
+`info_codes`, usually a constant such as 97. Update any automation that uses that number.
+
+The web UI polls `/meter` every 30 seconds, `/status` every 10 seconds, and `/nearby` every 3 seconds while the
+**Meters** tab is open and visible.
+
 ## OTA Firmware Update
 
 Use `./make_ota_image_c3` or `./make_ota_image_wroom32` to create an image and check that it fits both 1,984 KiB
-OTA slots. In the **Maintenance** tab, upload the binary or enter its HTTP(S) URL. The device checks the image's chip, project,
-and version before writing to the inactive slot. MQTT pauses to free memory during the update and resumes if the
-update fails. The status and both log endpoints stay available during the update.
+OTA slots. In the **Maintenance** tab, upload the binary or enter its HTTP(S) URL. The device checks the image's chip
+and project and requires a version equal to or newer than the running firmware before writing to the inactive slot.
+MQTT pauses to free memory during the update and resumes if the update fails. The status and both log endpoints
+stay available during the update.
 
-For HTTPS, the device verifies the hostname and expiry against the public CA bundle. If you run a local server with
-your own CA, paste its PEM certificate into **CA certificate for a private HTTPS server** for that download. The
-device clock must be synchronized for verified HTTPS downloads. Use an image upload from the browser when the device
-is offline in the recovery network.
+For HTTPS, the device verifies the server certificate using its public CA bundle by default. If you run a local
+server with your own CA, paste its PEM certificate into **CA certificate for a private HTTPS server** to use it in
+place of the public bundle for that download. The device clock must be synchronized for verified HTTPS downloads.
+Use an image upload from the browser when the device is offline in the recovery network.
 
 For a development server with a self-signed or otherwise unverifiable certificate, select **Skip TLS certificate
 verification**. The device then accepts any certificate for that one download and does not need a synchronized clock.
@@ -294,14 +340,16 @@ listener come up. If it restarts before confirmation, the bootloader returns to 
 
 ### Signed updates
 
-Signing is optional. Once the running firmware contains your public key, it boots only OTA images signed with your
-private key, however they arrive: browser upload, HTTP, or HTTPS.
+Signing is optional. The signing tools use the `openssl` command. Once the running firmware contains your public
+key, it accepts only OTA images signed with your private key, including browser uploads and downloads over HTTP or
+HTTPS.
 
 1. Run `./make_ota_key` once. It creates `keys/ota_signing_key.pem` and `keys/ota_public_key.der`, which Git ignores.
 2. Back up the private key somewhere safe. If you lose it, you need USB flashing to install new firmware.
 3. Run `./make_ota_image_c3` or `./make_ota_image_wroom32`. The build embeds the public key and the script signs the
    image.
-4. Install that image over OTA or USB. The web UI then shows **OTA signature required**.
+4. Install the image over OTA or USB-flash the keyed build with `./flash_c3` or `./flash_wroom32`. The web UI then
+   shows **OTA signature required**.
 
 To keep the private key elsewhere, move it and set `OTA_SIGNING_KEY` to its path when making images. Signed images also
 install on firmware without a key, including 1.x.
@@ -343,7 +391,7 @@ Unlock administration, open the **Log** tab, and select **Start live log**, or f
 curl --no-buffer -H "Authorization: Bearer $TOKEN" http://esp32multical21.local/log/live
 ```
 
-One live reader can connect at a time for up to four minutes. The stream starts with the latest 6 KiB of normal
+One live reader can connect at a time for up to four minutes. The stream starts with up to 6 KiB of recent
 firmware and ESP-IDF logs. It ends on reboot, and the next connection starts from the new runtime's log. Panic
 output goes to serial.
 
@@ -395,45 +443,10 @@ The same hostname is also sent in DHCP requests so most routers assign a named l
   reports the OTA worker's unused stack and the lowest free heap after each update
 - **Clippy**: `future-size-threshold = 128` to catch oversized futures
 
-### Meter Reading Response
-
-```json
-{
-  "total_l": 362705,
-  "month_start_l": 360093,
-  "total_m3": 362.705,
-  "month_start_m3": 360.093,
-  "flow_temp": 1,
-  "ambient_temp": 10,
-  "info_codes": 0,
-  "dry": false,
-  "reverse_flow": false,
-  "leak": false,
-  "burst": false,
-  "timestamp": 1771439618,
-  "timestamp_s": "2026-02-18T18:33:38Z"
-}
-```
-
-`info_codes` is the meter's raw 16-bit status, and the four flags are its alarms:
-
-| Field          | Bit | Meaning                                                                    |
-|----------------|-----|----------------------------------------------------------------------------|
-| `dry`          | 0   | There is no water in the meter                                             |
-| `reverse_flow` | 1   | Water flows through the meter backwards                                    |
-| `leak`         | 2   | Water has not stopped flowing for one continuous hour in the last 24 hours |
-| `burst`        | 3   | The flow has been high for half an hour                                    |
-
-Bits 4-15 hold a 3-bit duration for each alarm. Version 1.x reported part of the frame's format signature as
-`info_codes`, usually a constant such as 97. Update any automation that uses that number.
-
-The web UI polls `/meter` every 30 seconds, `/status` every 10 seconds, and `/nearby` every 3 seconds while the
-**Meters** tab is open.
-
 ## MQTT
 
-When enabled, the device connects to the configured MQTT broker and publishes each new reading and uptime once
-per minute:
+When enabled, the device publishes the latest available meter reading on connection and when a new reading arrives.
+It checks for new readings every two seconds and publishes uptime on connection and once per minute thereafter.
 
 - **`{topic}/uptime`** — `{"uptime": <seconds>}`
 - **`{topic}/meter`** —
@@ -464,11 +477,13 @@ The CC1101 radio listens for wireless M-Bus C1 mode telegrams at 868.949708 MHz.
 
 1. **FIFO threshold signal** — Firmware polls `GDO0` and detects packet-ready state when FIFO reaches threshold
 2. **Sync validation** — Firmware checks the first bytes are the C1 sync `0x54 0x3D`
-3. **Meter ID filtering** — Only packets matching the configured meter serial are processed
-4. **AES-128-CTR decryption** — The 16-byte IV is constructed from the frame header fields (manufacturer, address,
+3. **Nearby meter discovery** — The firmware checks the outer telegram CRC and records the meter ID and signal
+   strength from valid meter telegrams. Discovery uses the unencrypted header and works without a meter key.
+4. **Meter ID filtering** — The firmware selects packets matching the configured meter serial for decoding.
+5. **AES-128-CTR decryption** — The 16-byte IV is constructed from the frame header fields (manufacturer, address,
    communication control, session number)
-5. **CRC-16 validation** — EN 13757 polynomial `0x3D65` verifies payload integrity
-6. **Payload parsing** — Multical 21 compact (CI `0x79`) or long (CI `0x78`) frame format extracts volume, temperature,
+6. **Payload CRC-16 validation** — EN 13757 polynomial `0x3D65` verifies the decrypted payload.
+7. **Payload parsing** — Multical 21 compact (CI `0x79`) or long (CI `0x78`) frame format extracts volume, temperature,
    and status data
 
 ### Frame Structure
