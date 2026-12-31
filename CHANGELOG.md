@@ -6,11 +6,14 @@ accompanied.
 
 ## Unreleased
 
+## 2.1.1 — 2026-12-31
+
 - Refreshed the dependency lockfile after 2.1.0, including `hyper-util`, `thiserror`, `syn`, and the `wasm-bindgen`
   family. [Changes since 2.1.0](https://github.com/sjm42/esp32multical21/compare/e369960...655ad64)
 - Clarified native build defaults, initial setup, nearby-meter discovery, MQTT publishing, and OTA requirements
   in the [README](README.md).
 - The build needs no git checkout, and no longer runs `git` for values that the firmware never used.
+- Replaced the unmaintained date and time library chrono with jiff. The readings look the same as before.
 
 ## 2.1.0 — 2026-12-28
 

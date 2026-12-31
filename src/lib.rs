@@ -7,11 +7,11 @@ pub use std::{
     net,
     pin::Pin,
     sync::{Arc, atomic::AtomicU32},
+    time::SystemTime,
 };
 
 pub use anyhow::bail;
 pub use askama::Template;
-pub use chrono::*;
 pub use esp_idf_hal::{
     delay::FreeRtos,
     gpio::{AnyInputPin, Input, InputPin, Output, PinDriver, Pull},
@@ -33,8 +33,9 @@ pub use esp_idf_svc::{
     wifi::{AsyncWifi, EspWifi, WifiDriver},
 };
 pub use esp_idf_sys::EspError;
+pub use jiff::{Timestamp, tz::Offset};
 pub use log::*;
-pub use multical21_core::{HeardMeters, MeterData, MeterHeader, parse_frame};
+pub use multical21_core::{HeardMeters, MeterData, MeterHeader, parse_frame, timestamp_string};
 pub use serde::{Deserialize, Serialize};
 pub use tokio::{
     sync::RwLock,
@@ -95,7 +96,7 @@ pub struct MeterReading {
 }
 
 impl MeterReading {
-    pub fn new(data: &MeterData, received: DateTime<Utc>) -> Self {
+    pub fn new(data: &MeterData, received: Timestamp) -> Self {
         let info = data.info_codes;
         Self {
             total_l: data.total_l,
@@ -109,8 +110,8 @@ impl MeterReading {
             reverse_flow: info.reverse_flow(),
             leak: info.leak(),
             burst: info.burst(),
-            timestamp: received.timestamp(),
-            timestamp_s: received.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+            timestamp: received.as_second(),
+            timestamp_s: timestamp_string(received),
         }
     }
 }
@@ -130,8 +131,14 @@ pub struct UpdateFirmware {
     pub insecure: bool,
 }
 
+/// The current time. `Timestamp::now()` can panic with an error message, which would link all of jiff's error texts and
+/// make the firmware 90 KB larger.
+pub(crate) fn utc_now() -> Timestamp {
+    Timestamp::try_from(SystemTime::now()).unwrap_or_default()
+}
+
 pub(crate) fn clock_is_set() -> bool {
-    Utc::now().year() > 2020
+    Offset::UTC.to_datetime(utc_now()).year() > 2020
 }
 
 pub mod radio;

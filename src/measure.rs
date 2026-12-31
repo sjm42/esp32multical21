@@ -67,7 +67,7 @@ async fn receive(state: &MyState, radio: &mut Cc1101Radio<'_>, meter: Option<([u
         let Some(data) = meter.as_ref().and_then(|(id, key)| parse_frame(&payload, id, key)) else {
             continue;
         };
-        let reading = MeterReading::new(&data, Utc::now());
+        let reading = MeterReading::new(&data, utc_now());
         info!("Meter reading: {reading:?}");
         *state.latest_data.write().await = Some(reading);
         *state.meter_reception.write().await = Some(MeterReception { rssi_dbm, received_at });

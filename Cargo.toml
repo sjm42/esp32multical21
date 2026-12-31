@@ -2,7 +2,7 @@
 
 [package]
 name = "esp32multical21"
-version = "2.1.0"
+version = "2.1.1"
 authors = ["Sami J. Mäkinen <sjm@iki.fi>"]
 edition = "2024"
 
@@ -28,7 +28,6 @@ anyhow = "1"
 askama = "0"
 axum = { version = "0", features = ["http1", "json"] }
 cc1101 = { version = "0", features = ["std"] }
-chrono = "0"
 crc = "3"
 embedded-svc = { version = "0", features = ["experimental"] }
 esp-idf-hal = "0"
@@ -38,6 +37,7 @@ futures-util = { version = "0.3", default-features = false, features = ["std"] }
 http-body-util = "0.1"
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["service", "tokio"] }
+jiff = { version = "1.1", default-features = false, features = ["std"] }
 log = "0"
 multical21-core = { path = "core" }
 postcard = { version = "1", features = ["alloc", "use-crc"] }
