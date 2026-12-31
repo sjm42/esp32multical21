@@ -10,6 +10,7 @@ accompanied.
   family. [Changes since 2.1.0](https://github.com/sjm42/esp32multical21/compare/e369960...655ad64)
 - Clarified native build defaults, initial setup, nearby-meter discovery, MQTT publishing, and OTA requirements
   in the [README](README.md).
+- The build needs no git checkout, and no longer runs `git` for values that the firmware never used.
 
 ## 2.1.0 — 2026-12-28
 

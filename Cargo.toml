@@ -60,7 +60,6 @@ libc = "=0.2.191"
 
 [build-dependencies]
 anyhow = "1"
-build-data = "0"
 embuild = "0"
 flate2 = "1"
 

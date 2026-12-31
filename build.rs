@@ -8,12 +8,6 @@ use std::{
 use flate2::{Compression, write::GzEncoder};
 
 fn main() -> anyhow::Result<()> {
-    bd(build_data::set_GIT_BRANCH())?;
-    bd(build_data::set_GIT_COMMIT())?;
-    bd(build_data::set_SOURCE_TIMESTAMP())?;
-    bd(build_data::set_RUSTC_VERSION())?;
-    bd(build_data::no_debug_rebuilds())?;
-
     // Necessary because of this issue: https://github.com/rust-lang/cargo/issues/9641
     // see also https://github.com/rust-lang/cargo/issues/9554
 
@@ -24,10 +18,6 @@ fn main() -> anyhow::Result<()> {
     build_ota_key(&out_dir)?;
 
     Ok(())
-}
-
-fn bd(result: Result<(), String>) -> anyhow::Result<()> {
-    result.map_err(anyhow::Error::msg)
 }
 
 /// Embed the public key made by `make_ota_key`, if there is one.
