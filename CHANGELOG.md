@@ -6,6 +6,10 @@ accompanied.
 
 ## Unreleased
 
+## 2.1.2 — 2027-01-01
+
+- Updated dependencies, including the ESP-IDF Rust crates (`esp-idf-svc` 0.54.3) and jiff 1.2.
+
 ## 2.1.1 — 2026-12-31
 
 - Refreshed the dependency lockfile after 2.1.0, including `hyper-util`, `thiserror`, `syn`, and the `wasm-bindgen`
