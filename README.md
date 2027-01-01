@@ -158,10 +158,8 @@ cargo outdated --workspace
 cargo update --dry-run --verbose
 ```
 
-`libc` is pinned to `0.2.191`. The next `libc` release removed `flock` on ESP-IDF, and `esp-idf-sys` `0.39.0`
-still tests for it. Remove the pin once [the upstream fix](https://github.com/esp-rs/esp-idf/issues/673) ships in an
-`esp-idf-sys` release, and build both boards. Axum currently requires `matchit` `0.8.4`. To refresh ESP-IDF managed
-components, regenerate `components_esp32.lock` and `components_esp32c3.lock`.
+Axum currently requires `matchit` `0.8.4`. To refresh ESP-IDF managed components, regenerate `components_esp32.lock`
+and `components_esp32c3.lock`.
 
 ### Utility Scripts
 

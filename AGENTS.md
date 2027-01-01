@@ -56,8 +56,7 @@ Run from repository root:
 ## Dependency Update Notes
 - Prefer ordinary semver-compatible updates through `cargo update`; avoid `[patch]` or dependency overrides unless fixing a concrete issue.
 - Check direct dependencies separately from the full graph. Transitive crates can appear behind latest even when no direct manifest update is available.
-- Keep `libc` at `0.2.191` until the fix for [esp-rs/esp-idf#673](https://github.com/esp-rs/esp-idf/issues/673)
-  ships in a published `esp-idf-sys` release. Axum pins the transitive `matchit` at `0.8.4`.
+- Axum pins the transitive `matchit` at `0.8.4`.
 - Any change to the Rust ESP-IDF crate stack or ESP-IDF version should be validated on both `esp32-c3` and `esp-wroom-32`; run the Docker WROOM build when local Xtensa tooling is unavailable.
 
 ## Coding Style & Naming Conventions

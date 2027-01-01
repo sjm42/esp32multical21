@@ -6,6 +6,8 @@ accompanied.
 
 ## Unreleased
 
+- Removed the `libc` pin. `esp-idf-sys` 0.39.1 builds with the current version, 0.2.192.
+
 ## 2.1.2 — 2027-01-01
 
 - Updated dependencies, including the ESP-IDF Rust crates (`esp-idf-svc` 0.54.3) and jiff 1.2.
