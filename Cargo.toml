@@ -25,7 +25,6 @@ esp-wroom-32 = []
 
 [dependencies]
 anyhow = "1"
-askama = "0"
 axum = { version = "0", features = ["http1", "json"] }
 cc1101 = { version = "0", features = ["std"] }
 crc = "3"

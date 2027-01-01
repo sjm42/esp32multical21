@@ -1,201 +1,211 @@
 // form.js for esp32multical21
 
 const TOKEN_KEY = "esp32multical21.token";
-const PATHS = {
-    overview: "/", meters: "/meters", settings: "/settings", maintenance: "/maintenance", log: "/live-log",
-};
-const ALL_TABS = Object.keys(PATHS);
-
+const PAGES = {"/": "overview", "/meters": "meters", "/settings": "settings", "/maintenance": "maintenance", "/live-log": "log"};
+/** Stands for a password that the device has and the page has not. */
+const STAND_IN = "••••••••";
+const el = (id) => document.getElementById(id);
+const forms = document.forms;
 // Kept until this browser tab closes, so that a reload stays unlocked.
-let adminToken = sessionStorage.getItem(TOKEN_KEY) ?? "";
+let token = sessionStorage.getItem(TOKEN_KEY) ?? "";
+let status;
 let settingsLoaded = false;
-let openTabs = adminToken ? ALL_TABS : ["overview"];
-let liveLog = null;
+let loadingSettings;
+let noticeTimer;
+let liveLog;
+/** The broker that the saved MQTT password is for. */
+let savedBroker = "";
 
-document.addEventListener("DOMContentLoaded", function () {
-    bindForm("esp32admin", handleUnlock);
-    bindForm("esp32cfg", handleCfgSubmit);
-    bindForm("esp32fw", handleFwSubmit);
-    bindForm("esp32reset", handleReset);
-    document.getElementById("show-log").addEventListener("click", showLog);
-    document.getElementById("lock").addEventListener("click", lock);
-    for (const link of document.querySelectorAll("a[data-tab]")) {
-        link.addEventListener("click", (event) => {
-            if (event.ctrlKey || event.metaKey || event.shiftKey) return;
-            event.preventDefault();
-            openTab(link.dataset.tab);
+class ApiError extends Error {
+    constructor(status, message) {
+        super(message);
+        this.status = status;
+    }
+}
+
+async function api(path, {credential = token, ...options} = {}) {
+    const headers = {...options.headers};
+    if (credential) headers.Authorization = `Bearer ${credential}`;
+    const response = await fetch(path, {cache: "no-store", ...options, headers});
+    const reply = await response.json().catch(() => ({}));
+    if (!response.ok) throw new ApiError(response.status, reply.message || `Request failed (${response.status})`);
+    return reply;
+}
+
+/** For messages that belong to no form. */
+function notify(message) {
+    el("notice").textContent = message;
+    clearTimeout(noticeTimer);
+    noticeTimer = setTimeout(() => { el("notice").textContent = ""; }, 7000);
+}
+
+function setStatus(form, kind, message) {
+    let status = form.querySelector(".form-status");
+    if (!status) {
+        status = document.createElement("div");
+        status.setAttribute("role", "status");
+        form.append(status);
+    }
+    status.className = `form-status is-${kind}`;
+    status.textContent = message;
+}
+
+/** Runs `action` when the form is submitted. It returns the message to show, or nothing if the user cancelled. */
+function onSubmit(name, busy, action) {
+    const form = forms[name];
+    form.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const button = form.querySelector("button[type='submit']");
+        button.disabled = true;
+        setStatus(form, "busy", busy);
+        try {
+            setStatus(form, "ok", await action(form) ?? "Cancelled");
+        } catch (error) {
+            setStatus(form, "error", error.message);
+            if (error.status === 401) {
+                lockSession();
+                await refreshStatus();
+                el("token").focus();
+            }
+        } finally {
+            button.disabled = false;
+        }
+    });
+}
+
+function setToken(value) {
+    token = value;
+    if (token) sessionStorage.setItem(TOKEN_KEY, token);
+    else sessionStorage.removeItem(TOKEN_KEY);
+}
+
+function setEye(input, open) {
+    input.type = open ? "text" : "password";
+    const button = input.nextElementSibling;
+    button.setAttribute("aria-pressed", open);
+    button.title = open ? "Hide" : "Show";
+}
+
+/** Shows dots for a secret that is saved. It is fetched only when the eye is pressed, as the connection is not encrypted. */
+function showStored(input, saved) {
+    input.value = saved ? STAND_IN : "";
+    // Until it is edited, the field is not sent.
+    input.dataset.stored = saved ? "yes" : "";
+    input.dataset.saved = saved ? "yes" : "";
+    setEye(input, false);
+}
+
+async function pressEye(input) {
+    const open = input.type === "password";
+    if (open && input.dataset.stored && input.value === STAND_IN) {
+        const secrets = await api("/conf/secrets");
+        // Unless something was typed, or the page locked, meanwhile.
+        if (input.value !== STAND_IN) return;
+        input.value = secrets[input.name];
+    }
+    // Back to dots, so that what is typed next does not end up after a password out of sight.
+    if (!open && input.dataset.stored) showStored(input, true);
+    else setEye(input, open);
+}
+
+function addEyes() {
+    for (const input of document.querySelectorAll("[data-secret]")) {
+        const box = document.createElement("span");
+        box.className = "secret";
+        input.before(box);
+        box.append(input, el("eye").content.cloneNode(true));
+        box.querySelector("button").addEventListener("click", () => pressEye(input).catch((error) => notify(error.message)));
+        // The first key replaces the dots as a whole.
+        input.addEventListener("beforeinput", () => {
+            if (input.dataset.stored && input.value === STAND_IN) input.value = "";
+            input.dataset.stored = "";
+        });
+        input.addEventListener("input", () => { input.dataset.stored = ""; });
+        // An empty field keeps the saved secret, so it shows that there is one. An optional secret is erased instead.
+        input.addEventListener("blur", () => {
+            if (input.dataset.saved && !input.value && !("optional" in input.dataset)) showStored(input, true);
         });
     }
-    window.addEventListener("popstate", showTab);
-    showTab();
-    initMeter();
-    updateStatus();
-    window.setInterval(updateStatus, 10e3);
-    window.setInterval(updateMeters, 3e3);
-});
-
-function openTab(id) {
-    if (window.location.pathname !== PATHS[id]) window.history.pushState(null, "", PATHS[id]);
-    showTab();
 }
 
-// The address names the tab, so the back button, reloads, and bookmarks work.
-function showTab() {
-    const wanted = ALL_TABS.find((id) => PATHS[id] === window.location.pathname) ?? "overview";
-    const active = openTabs.includes(wanted) ? wanted : "overview";
-    for (const id of ALL_TABS) {
-        document.getElementById(`tab-${id}`).hidden = id !== active;
-        const link = document.querySelector(`.tabs a[data-tab="${id}"]`);
-        link.hidden = !openTabs.includes(id);
-        if (id === active) link.setAttribute("aria-current", "page");
+const brokerHost = (url) => url.trim().replace(/^.*?:\/\//, "").replace(/[/?#].*$/, "").replace(/^.*@/, "").replace(/:\d*$/, "").toLowerCase();
+
+/** The device never sends the password of one broker to another, so it is not shown for another either. */
+function followBroker() {
+    const input = el("mqtt_password");
+    const moved = brokerHost(el("mqtt_url").value) !== brokerHost(savedBroker);
+    if (moved && input.dataset.stored) {
+        showStored(input, false);
+        input.dataset.moved = "yes";
+    } else if (!moved && input.dataset.moved) {
+        input.dataset.moved = "";
+        if (!input.value) showStored(input, true);
+    }
+}
+
+function showVerify() {
+    el("verify-off").hidden = el("mqtt_verify").checked || !/^(mqtts|wss):/i.test(el("mqtt_url").value.trim());
+}
+
+function clearSettings() {
+    settingsLoaded = false;
+    forms.settings.reset();
+    for (const input of forms.settings.querySelectorAll("[data-secret]")) showStored(input, false);
+    forms.settings.querySelector("fieldset").disabled = true;
+}
+
+function lockSession() {
+    liveLog?.abort();
+    setToken("");
+    if (status) status.admin = false;
+    clearSettings();
+    el("meter-cards").replaceChildren();
+    el("log-lines").textContent = "";
+    forms.login.querySelector(".form-status")?.remove();
+    showAccess();
+}
+
+/** In the setup network the settings are open until an admin token is set, but nothing else is. */
+function mayOpen(page) {
+    return page === "overview" || Boolean(status?.admin && (status.admin_token_set || page === "settings"));
+}
+
+function showAccess() {
+    const admin = Boolean(status?.admin);
+    const hasToken = Boolean(status?.admin_token_set);
+    el("login").hidden = !hasToken || admin;
+    el("lock").hidden = !hasToken || !admin;
+    el("no-token").hidden = !status || hasToken || admin;
+    el("token-keep").hidden = !hasToken;
+    el("admin_token").required = !hasToken;
+    el("access").hidden = !status;
+    el("access").textContent = hasToken ? (admin ? "Admin" : "Locked") : "No admin token set";
+    el("access").dataset.state = !hasToken ? "warn" : admin ? "on" : "off";
+    for (const link of document.querySelectorAll(".tabs a")) link.hidden = !mayOpen(PAGES[link.pathname]);
+    showPage();
+}
+
+/** Shows the page at the address. Without access to it that is the overview, and the page follows once unlocked. */
+function showPage() {
+    const wanted = PAGES[location.pathname] ?? "overview";
+    const page = mayOpen(wanted) ? wanted : "overview";
+    for (const section of document.querySelectorAll("main > .page")) section.hidden = section.id !== page;
+    for (const link of document.querySelectorAll(".tabs a")) {
+        if (PAGES[link.pathname] === page) link.setAttribute("aria-current", "page");
         else link.removeAttribute("aria-current");
     }
-    const notice = document.getElementById("notice");
-    notice.hidden = active === wanted;
-    notice.textContent = "Unlock with the admin token to open that page.";
-    if (active === "meters") updateMeters();
+    el("locked").hidden = page === wanted || !status?.admin_token_set;
 }
 
-function setOpenTabs(tabs) {
-    openTabs = tabs;
-    showTab();
+function loadCurrentPage() {
+    showPage();
+    loadSettingsIfVisible();
+    updateMeters();
 }
 
-function bindForm(name, handler) {
-    const form = document.querySelector(`form[name='${name}']`);
-    if (!form) return;
-    ensureStatusNode(form);
-    form.addEventListener("submit", handler);
-}
-
-function ensureStatusNode(form) {
-    let status = form.querySelector(".form-status");
-    if (status) return status;
-
-    status = document.createElement("div");
-    status.className = "form-status";
-    status.setAttribute("role", "status");
-    status.setAttribute("aria-live", "polite");
-    status.hidden = true;
-    form.appendChild(status);
-    return status;
-}
-
-function setFormStatus(form, kind, message) {
-    const status = ensureStatusNode(form);
-    status.hidden = !message;
-    status.className = `form-status${kind ? ` is-${kind}` : ""}`;
-    status.textContent = message || "";
-}
-
-function setFormBusy(form, busy, busyLabel) {
-    const submit = form.querySelector("input[type='submit']");
-    if (!submit) return;
-
-    if (busy) {
-        if (!submit.dataset.label) submit.dataset.label = submit.value;
-        submit.disabled = true;
-        submit.value = busyLabel || "Working...";
-    } else {
-        submit.disabled = false;
-        if (submit.dataset.label) submit.value = submit.dataset.label;
-    }
-}
-
-async function fetchPayloadOrError(url, options) {
-    const response = await fetch(url, options);
-    const contentType = response.headers.get("content-type") || "";
-
-    let payload;
-    if (contentType.includes("application/json")) {
-        payload = await response.json();
-    } else {
-        const text = await response.text();
-        payload = {message: (text || "").trim()};
-    }
-
-    if (!response.ok || payload.ok === false) {
-        const error = new Error(payload.message || `Request failed (${response.status})`);
-        error.status = response.status;
-        throw error;
-    }
-    return payload;
-}
-
-function alarmText(reading) {
-    const names = {leak: "Leak", burst: "Burst", dry: "Dry", reverse_flow: "Reverse flow"};
-    const active = Object.keys(names).filter((field) => reading[field]).map((field) => names[field]);
-    const code = "0x" + reading.info_codes.toString(16).padStart(4, "0");
-    return active.length ? `<strong class="alarm">${active.join(", ")}</strong> (${code})` : `None (${code})`;
-}
-
-async function updateMeter() {
-    const node = document.getElementById("meter");
-    try {
-        const response = await fetch("/meter");
-        const reading = await response.json();
-        if (reading.total_m3 === undefined) {
-            node.replaceChildren(element("p", "", "No reading yet. Meters usually send one every minute or two."));
-            return;
-        }
-        const received = new Date(reading.timestamp * 1000).toLocaleString();
-        node.replaceChildren(
-            element("p", "total", reading.total_m3.toFixed(3), element("small", "", " m³")),
-            element("p", "", `Received ${received}`),
-            readingFacts(reading, false));
-    } catch (_error) {
-        node.replaceChildren(element("p", "", "The reading is not available right now."));
-    }
-}
-
-function initMeter() {
-    updateMeter();
-    window.setInterval(updateMeter, 30e3);
-}
-
-function setBadge(id, state, text) {
-    const badge = document.getElementById(id);
-    badge.dataset.state = state;
-    if (badge.textContent !== text) badge.textContent = text;
-}
-
-async function updateStatus() {
-    let status;
-    try {
-        const response = await fetch("/status", {cache: "no-store"});
-        if (response.ok) status = await response.json();
-    } catch (_error) {
-        // A dropped request may indicate that station Wi-Fi is down.
-    }
-    if (!status) setBadge("mode-badge", "bad", "Offline");
-    else if (status.updating) setBadge("mode-badge", "warn", "Updating");
-    else if (status.setup) setBadge("mode-badge", "warn", "Setup mode");
-    else setBadge("mode-badge", "on", "Online");
-
-    const show = (id, text) => { document.getElementById(id).textContent = text; };
-    show("wifi-signal", Number.isFinite(status?.wifi_rssi_dbm) ? `${status.wifi_rssi_dbm} dBm` : "–");
-    show("wmbus-signal", status?.wmbus
-        ? `${status.wmbus.rssi_dbm.toFixed(1)} dBm, ${formatAge(status.wmbus.age_s)}`
-        : "not heard yet");
-    show("uptime", status ? formatDuration(status.uptime_s) : "–");
-    show("heap", status ? `${Math.round(status.heap_free / 1024)} KiB` : "–");
-
-    if (status?.setup && !status.admin_token_set && !openTabs.includes("settings")) {
-        try {
-            await loadSettings();
-            document.forms.esp32admin.hidden = true;
-            setOpenTabs(["overview", "settings"]);
-            openTab("settings");
-        } catch (_error) {
-            // Retry on the next status refresh.
-        }
-    } else if (adminToken && !settingsLoaded && status && !status.updating) {
-        // After a reload, or when the device was busy.
-        try {
-            await unlock();
-        } catch (error) {
-            setFormStatus(document.forms.esp32admin, "error", error.message);
-        }
+function loadSettingsIfVisible() {
+    if (location.pathname === "/settings" && status?.admin && !status.updating && !settingsLoaded && !loadingSettings) {
+        loadingSettings = loadSettings().finally(() => { loadingSettings = null; });
     }
 }
 
@@ -219,30 +229,108 @@ function formatAge(seconds) {
     return `${Math.floor(seconds / 3600)} h ago`;
 }
 
-function fact(label, value) {
-    return element("div", "", element("dt", "", label), element("dd", "", value));
+function showFacts(id, rows) {
+    el(id).replaceChildren(...Object.entries(rows).flatMap(([name, value]) => {
+        const [term, text] = [document.createElement("dt"), document.createElement("dd")];
+        term.textContent = name;
+        text.textContent = value;
+        return [term, text];
+    }));
 }
 
-function readingFacts(reading, withTotal = true) {
-    const alarms = document.createElement("span");
-    alarms.innerHTML = alarmText(reading);
-    return element("dl", "facts",
-        ...(withTotal ? [fact("Total", `${reading.total_m3.toFixed(3)} m³`)] : []),
-        fact("This month", `${reading.total_l - reading.month_start_l} l`),
-        fact("At month start", `${reading.month_start_m3.toFixed(3)} m³`),
-        fact("Water", `${reading.flow_temp} °C`),
-        fact("Surroundings", `${reading.ambient_temp} °C`),
-        fact("Alarms", alarms));
+function showStatus(next) {
+    const wasAdmin = status?.admin;
+    status = next;
+    if (token && !status.admin) notify("The admin token was not accepted");
+    if ((token || wasAdmin) && !status.admin) lockSession();
+    // The first visit in the setup network is for the settings.
+    if (!wasAdmin && status.admin && !status.admin_token_set && location.pathname === "/") {
+        history.replaceState(null, "", "/settings");
+    }
+    const mode = el("mode");
+    mode.textContent = status.updating ? "Updating" : status.setup ? "Setup network" : "Online";
+    mode.dataset.state = status.updating || status.setup ? "warn" : "on";
+    el("device").textContent = `${status.device} · v${status.firmware}`;
+    const kb = (bytes) => `${Math.round(bytes / 1024)} KiB`;
+    showFacts("status", {
+        "Wi-Fi signal": status.wifi_rssi_dbm == null ? "–" : `${status.wifi_rssi_dbm} dBm`,
+        "Meter signal": status.wmbus
+            ? `${status.wmbus.rssi_dbm.toFixed(1)} dBm, ${formatAge(status.wmbus.age_s)}`
+            : "Not heard yet",
+        MQTT: !status.mqtt_enabled ? "Off" : (status.mqtt_online ? "Connected" : "Not connected")
+            + (!status.mqtt_tls ? "" : status.mqtt_verified ? " · TLS" : " · TLS, certificate not checked"),
+        Hardware: status.hardware,
+        Firmware: status.firmware,
+        "Active OTA slot": status.ota_slot,
+        "OTA signature": status.signed_updates_only ? "Required" : "Not required",
+        Uptime: formatDuration(status.uptime_s),
+        "Free memory": `${kb(status.heap_free)} · lowest ${kb(status.heap_low_water)}`,
+    });
+    el("status-error").hidden = true;
+    showAccess();
+    loadSettingsIfVisible();
+    if (!wasAdmin) updateMeters();
+}
+
+async function refreshStatus() {
+    const credential = token;
+    try {
+        const next = await api("/status", {credential, signal: AbortSignal.timeout(4000)});
+        if (credential === token) showStatus(next);
+    } catch (_error) {
+        el("mode").textContent = "Not answering";
+        el("mode").dataset.state = "bad";
+        el("status-error").textContent = "The device does not answer";
+        el("status-error").hidden = false;
+    }
+}
+
+/** Alarms first, so that one cannot be missed. */
+function alarms(reading) {
+    const names = {leak: "Leak", burst: "Burst", dry: "Dry", reverse_flow: "Reverse flow"};
+    const active = Object.keys(names).filter((field) => reading[field]).map((field) => names[field]);
+    const code = `(0x${reading.info_codes.toString(16).padStart(4, "0")})`;
+    return active.length ? element("span", "", element("strong", "alarm", active.join(", ")), ` ${code}`) : `None ${code}`;
+}
+
+function values(reading, withTotal) {
+    const rows = {
+        ...(withTotal && {Total: `${reading.total_m3.toFixed(3)} m³`}),
+        "This month": `${reading.total_l - reading.month_start_l} l`,
+        "At month start": `${reading.month_start_m3.toFixed(3)} m³`,
+        Water: `${reading.flow_temp} °C`,
+        Surroundings: `${reading.ambient_temp} °C`,
+        Alarms: alarms(reading),
+    };
+    return element("dl", "values", ...Object.entries(rows).map(([name, value]) =>
+        element("div", "", element("dt", "", name), element("dd", "", value))));
+}
+
+async function updateReading() {
+    const node = el("meter");
+    try {
+        const reading = await api("/meter");
+        if (reading.total_m3 === undefined) {
+            node.replaceChildren(element("p", "hint", "No reading yet. Meters usually send one every minute or two."));
+            return;
+        }
+        node.replaceChildren(
+            element("p", "reading", reading.total_m3.toFixed(3), element("small", "", " m³")),
+            element("p", "hint", `Received ${new Date(reading.timestamp * 1000).toLocaleString()}`),
+            values(reading, false));
+    } catch (_error) {
+        node.replaceChildren(element("p", "hint", "The reading is not available right now."));
+    }
 }
 
 function createCard(id, own) {
-    const card = element("article", own ? "meter-card own" : "meter-card");
+    const card = element("article", own ? "panel meter-card own" : "panel meter-card");
     card.dataset.id = id;
-    const heading = element("h3", "", id);
+    const heading = element("h2", "", id);
     if (own) {
         card.append(element("header", "", heading, element("span", "badge", "Your meter")));
     } else {
-        const use = element("button", "small", "Use this");
+        const use = element("button", "", "Use this");
         use.type = "button";
         use.setAttribute("aria-label", `Use meter ${id}`);
         use.addEventListener("click", () => selectMeter(id));
@@ -266,15 +354,15 @@ function updateCard(card, meter, reading) {
         card.dataset.heardAt = new Date(Date.now() - meter.age_s * 1000).toLocaleString();
     }
     const model = meter.multical21 ? "Multical 21" : meter.manufacturer;
-    const signal = element("meter", "signal");
+    const signal = document.createElement("meter");
     Object.assign(signal, {min: -110, max: -50, low: -95, high: -80, optimum: -50, value: meter.rssi_dbm});
     signal.setAttribute("aria-hidden", "true");
     body.replaceChildren(
         element("p", "", `${model}, ${meter.medium}`),
-        element("div", "signal-row", signal, element("strong", "", `${meter.rssi_dbm.toFixed(1)} dBm`)),
+        element("div", "signal", signal, element("strong", "", `${meter.rssi_dbm.toFixed(1)} dBm`)),
         element("p", "", `Last heard ${card.dataset.heardAt}`),
         element("p", "", `${formatAge(meter.age_s)}, ${meter.packets} packet${meter.packets === 1 ? "" : "s"}`));
-    if (reading) body.append(readingFacts(reading));
+    if (reading) body.append(values(reading, true));
 
     if (isNew && wasHeard) {
         card.classList.remove("received");
@@ -284,13 +372,13 @@ function updateCard(card, meter, reading) {
 }
 
 async function updateMeters() {
-    if (document.getElementById("tab-meters").hidden || document.hidden) return;
-    const note = document.getElementById("meters-note");
-    const list = document.getElementById("meter-cards");
+    if (el("meters").hidden || document.hidden) return;
+    const credential = token;
+    const note = el("meters-note");
+    const list = el("meter-cards");
     try {
-        const {setup, own_id, reading, meters} = await fetchPayloadOrError("/nearby", {
-            headers: authorization(), cache: "no-store",
-        });
+        const {setup, own_id, reading, meters} = await api("/nearby");
+        if (credential !== token) return;
         const heard = new Map(meters.map((meter) => [meter.id, meter]));
         const ids = [...heard.keys()].filter((id) => id !== own_id);
         if (own_id && !setup) ids.unshift(own_id);
@@ -314,153 +402,65 @@ async function updateMeters() {
     }
 }
 
-function selectMeter(id) {
-    openTab("settings");
-    const form = document.forms.esp32cfg;
-    form.elements.namedItem("meter_id").value = id;
-    const key = form.elements.namedItem("meter_key");
-    key.scrollIntoView({block: "center", behavior: "smooth"});
-    key.focus({preventScroll: true});
-    setFormStatus(form, "busy", `Meter ${id} chosen but not saved yet. Enter its key and submit.`);
+async function selectMeter(id) {
+    history.pushState(null, "", "/settings");
+    window.scrollTo(0, 0);
+    loadCurrentPage();
+    await loadingSettings;
+    if (!settingsLoaded) return;
+    el("meter_id").value = id;
+    el("meter_key").focus();
+    setStatus(forms.settings, "busy", `Meter ${id} is chosen but not saved yet. Enter its key and save.`);
+    notify(`Meter ${id} is chosen. Enter its key and save.`);
 }
 
-function authorization() {
-    return adminToken ? {"Authorization": `Bearer ${adminToken}`} : {};
-}
-
-// Until the device's settings are in the form, submitting it would replace them with defaults.
-function setSettingsLoaded(loaded) {
-    settingsLoaded = loaded;
-    document.querySelector("form[name='esp32cfg'] input[type='submit']").disabled = !loaded;
-}
+const settingFields = () => [...forms.settings.elements].filter((field) => field.name);
 
 async function loadSettings() {
-    const response = await fetchPayloadOrError("/conf", {headers: authorization(), cache: "no-store"});
-    const form = document.forms.esp32cfg;
-    for (const [name, value] of Object.entries(response.config)) {
-        const field = form.elements.namedItem(name);
-        if (!field) continue;
-        if (field.type === "checkbox") field.checked = value;
-        else field.value = value;
-    }
-    for (const [name, set] of Object.entries({
-        wifi_pass: response.wifi_password_set,
-        meter_key: response.meter_key_set,
-        mqtt_url: response.mqtt_url_set,
-    })) {
-        const field = form.elements.namedItem(name);
-        field.value = "";
-        field.placeholder = set ? "Saved. Leave blank to keep." : "";
-    }
-    const token = form.elements.namedItem("admin_token");
-    token.value = "";
-    token.required = response.enroll;
-    token.placeholder = token.required ? "At least 16 characters" : "Leave blank to keep";
-    setSettingsLoaded(true);
-}
-
-async function unlock() {
+    const credential = token;
     try {
-        await loadSettings();
+        const reply = await api("/conf", {credential});
+        const settings = reply.config;
+        if (credential !== token || !status?.admin) return;
+        for (const field of settingFields()) {
+            if (field.type === "checkbox") field.checked = settings[field.name];
+            else field.value = settings[field.name] ?? "";
+        }
+        el("wifi_open").checked = false;
+        showStored(el("wifi_pass"), reply.wifi_password_set);
+        showStored(el("meter_key"), reply.meter_key_set);
+        // Always empty: the device has only a hash of the token, and this field is for a new one.
+        showStored(el("admin_token"), false);
+        savedBroker = settings.mqtt_url;
+        el("mqtt_password").dataset.moved = "";
+        showStored(el("mqtt_password"), reply.mqtt_password_set);
+        showVerify();
+        el("mqtt-details").open = Boolean(settings.mqtt_ca);
+        el("network-details").open = settings.wifi_wpa2ent || !settings.v4dhcp;
+        forms.settings.querySelector("fieldset").disabled = false;
+        settingsLoaded = true;
+        forms.settings.querySelector(".form-status")?.remove();
     } catch (error) {
-        // Keep the token when the device is only busy or unreachable.
-        if (error.status === 401) lock();
-        throw error;
-    }
-    sessionStorage.setItem(TOKEN_KEY, adminToken);
-    const form = document.forms.esp32admin;
-    form.elements.token.value = "";
-    form.hidden = true;
-    setFormStatus(form, "", "");
-    document.getElementById("lock").hidden = false;
-    setBadge("access-badge", "on", "Admin");
-    setOpenTabs(ALL_TABS);
-}
-
-function lock() {
-    liveLog?.abort();
-    adminToken = "";
-    sessionStorage.removeItem(TOKEN_KEY);
-    document.forms.esp32cfg.reset();
-    setSettingsLoaded(false);
-    document.getElementById("meter-cards").replaceChildren();
-    document.getElementById("log-lines").textContent = "";
-    document.forms.esp32admin.hidden = false;
-    document.getElementById("lock").hidden = true;
-    setBadge("access-badge", "off", "Locked");
-    setOpenTabs(["overview"]);
-}
-
-async function handleUnlock(event) {
-    event.preventDefault();
-    const form = event.currentTarget;
-    adminToken = form.elements.token.value.trim();
-    try {
-        await unlock();
-    } catch (error) {
-        setFormStatus(form, "error", error.message);
+        if (credential !== token) return;
+        if (error.status === 401) lockSession();
+        else setStatus(forms.settings, "error", error.message);
     }
 }
 
-async function submit(form, pending, action) {
-    setFormBusy(form, true, pending);
-    setFormStatus(form, "busy", pending);
-    try {
-        const response = await action();
-        setFormStatus(form, "ok", response.message);
-    } catch (error) {
-        setFormStatus(form, "error", error.message);
-    } finally {
-        setFormBusy(form, false);
+function readSettings() {
+    const settings = {};
+    for (const field of settingFields()) {
+        if (field.type === "checkbox") settings[field.name] = field.checked;
+        else if (field.type === "number") settings[field.name] = Number(field.value);
+        // Only a new secret is sent, and an empty one keeps what is saved. The eye changes the type of the field, so the
+        // type does not tell which ones are secret.
+        else settings[field.name] = field.dataset.stored ? "" : field.value;
     }
-}
-
-async function handleCfgSubmit(event) {
-    event.preventDefault();
-    const form = event.currentTarget;
-    const settings = Object.fromEntries(new FormData(form));
-    for (const field of form.querySelectorAll('input[type="checkbox"]')) {
-        settings[field.name] = field.checked;
-    }
-    settings.v4mask = Number(settings.v4mask);
-    await submit(form, "Saving settings…", () => fetchPayloadOrError(form.action, {
-        method: "POST",
-        headers: {...authorization(), "Content-Type": "application/json"},
-        body: JSON.stringify(settings),
-    }));
-}
-
-async function handleFwSubmit(event) {
-    event.preventDefault();
-    const form = event.currentTarget;
-    const image = form.elements.image.files[0];
-    const url = form.elements.url.value.trim();
-    const ca_pem = form.elements.ca_pem.value.trim();
-    const insecure = form.elements.insecure.checked;
-    if (!image && !/^https?:\/\//.test(url)) {
-        setFormStatus(form, "error", "Choose a firmware file or enter an HTTP(S) URL");
-        return;
-    }
-    const warning = !image && insecure
-        ? "WARNING: TLS certificate verification is off. The device cannot tell who is sending the firmware.\n\n"
-        : "";
-    if (!window.confirm(`${warning}Update the firmware and reboot the device?`)) return;
-
-    await submit(form, "Updating firmware…", () => fetchPayloadOrError(image ? "/fw/upload" : form.action, {
-        method: "POST",
-        headers: authorization(),
-        body: image || new URLSearchParams({url, ca_pem, insecure}),
-    }));
-}
-
-async function handleReset(event) {
-    event.preventDefault();
-    if (!window.confirm("Erase the device settings and reboot?")) return;
-    const form = event.currentTarget;
-    await submit(form, "Resetting settings…", () => fetchPayloadOrError(form.action, {
-        method: "POST",
-        headers: authorization(),
-    }));
+    const erased = (id) => !el(id).dataset.stored && !el(id).value;
+    settings.clear_wifi_pass = el("wifi_open").checked;
+    settings.clear_mqtt_password = erased("mqtt_password");
+    settings.clear_meter_key = erased("meter_key");
+    return settings;
 }
 
 async function showLog() {
@@ -470,9 +470,9 @@ async function showLog() {
     }
     const controller = new AbortController();
     liveLog = controller;
-    const button = document.getElementById("show-log");
-    const status = document.getElementById("log-status");
-    const output = document.getElementById("log-lines");
+    const button = el("show-log");
+    const status = el("log-status");
+    const output = el("log-lines");
     button.textContent = "Stop live log";
     status.hidden = false;
     status.textContent = "Connecting…";
@@ -480,7 +480,7 @@ async function showLog() {
     output.textContent = "";
     try {
         const response = await fetch("/log/live", {
-            headers: authorization(), cache: "no-store", signal: controller.signal,
+            headers: {Authorization: `Bearer ${token}`}, cache: "no-store", signal: controller.signal,
         });
         if (!response.ok) {
             const error = await response.json();
@@ -510,3 +510,84 @@ async function showLog() {
         button.textContent = "Start live log";
     }
 }
+
+onSubmit("login", "Checking…", async () => {
+    const candidate = el("token").value.trim();
+    const next = await api("/status", {credential: candidate, signal: AbortSignal.timeout(4000)});
+    if (!next.admin) throw new Error("The admin token is not valid");
+    setToken(candidate);
+    showStored(el("token"), false);
+    showStatus(next);
+    return "Unlocked";
+});
+
+onSubmit("settings", "Saving…", async () => {
+    const settings = readSettings();
+    const reply = await api("/conf", {
+        method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(settings),
+    });
+    if (settings.admin_token) setToken(settings.admin_token);
+    showStored(el("admin_token"), false);
+    savedBroker = settings.mqtt_url;
+    el("mqtt_password").dataset.moved = "";
+    for (const name of ["wifi_pass", "mqtt_password", "meter_key"]) {
+        const saved = settings[name] || el(name).dataset.saved;
+        showStored(el(name), saved && !settings[`clear_${name}`]);
+    }
+    return `${reply.message}. Reload this page in a moment. The device may have another address.`;
+});
+
+onSubmit("firmware", "Updating the firmware…", async () => {
+    const file = el("image").files[0];
+    const url = el("url").value.trim();
+    if (!file && !url) throw new Error("Choose a firmware file or enter a URL");
+    const insecure = el("insecure").checked;
+    const warning = !file && insecure && /^https:/i.test(url)
+        ? "WARNING: The server's certificate is not checked, so the device cannot tell who sends the firmware.\n\n"
+        : "";
+    if (!confirm(`${warning}Update the firmware from ${file ? file.name : url} and restart the device?`)) return null;
+    const reply = await api(file ? "/fw/upload" : "/fw", {
+        method: "POST", body: file ?? new URLSearchParams({url, ca_pem: el("ca_pem").value.trim(), insecure}),
+    });
+    return reply.message;
+});
+
+onSubmit("factory-reset", "Erasing…", async () => {
+    if (!confirm("Erase the device settings and restart?")) return null;
+    const reply = await api("/reset_conf", {method: "POST"});
+    return reply.message;
+});
+
+el("lock").addEventListener("click", () => {
+    lockSession();
+    el("token").focus();
+});
+el("show-log").addEventListener("click", showLog);
+
+for (const link of document.querySelectorAll("[data-page-link]")) {
+    link.addEventListener("click", (event) => {
+        if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        if (link.href !== location.href) history.pushState(null, "", link.href);
+        window.scrollTo(0, 0);
+        loadCurrentPage();
+    });
+}
+window.addEventListener("popstate", loadCurrentPage);
+addEyes();
+el("mqtt_url").addEventListener("input", () => {
+    followBroker();
+    showVerify();
+});
+el("mqtt_verify").addEventListener("change", showVerify);
+// A field that needs attention may be in a closed part of the form.
+document.addEventListener("invalid", ({target}) => {
+    const details = target.closest("details");
+    if (details) details.open = true;
+}, true);
+loadCurrentPage();
+refreshStatus();
+updateReading();
+setInterval(() => { if (!document.hidden) refreshStatus(); }, 10e3);
+setInterval(() => { if (!document.hidden) updateReading(); }, 30e3);
+setInterval(updateMeters, 3e3);

@@ -6,6 +6,18 @@ accompanied.
 
 ## Unreleased
 
+- The web UI has the look of `esp32temp` and `esp32clock`, including dark mode, with the settings grouped into cards.
+- Password fields, the meter key, and the admin token have a button that shows their content. Saved ones are fetched
+  only when asked for, from the new `GET /conf/secrets`, which needs an admin token to be set.
+- MQTT has settings for a username and password, `mqtt_username` and `mqtt_password`. A login in the broker URL moves to
+  them. The URL is therefore no longer a secret: `GET /conf` returns it, and `mqtt_password_set` replaces `mqtt_url_set`.
+- MQTT over TLS can check the broker against a saved private CA or self-signed certificate (`mqtt_ca`), or skip the check
+  (`mqtt_verify`). Before, it accepted only publicly trusted certificates.
+- The Overview and `GET /status` tell whether MQTT is connected. The status also has the device ID, firmware version,
+  hardware, and OTA slot, and `admin` tells whether the token sent with the request is valid.
+- Settings are saved in a new format. Those of older firmware carry over, and stay in place for a return to it. Changes
+  made with this version are then lost, such as a new Wi-Fi password.
+- The page is a static file now, and the askama dependency is gone.
 - Removed the `libc` pin. `esp-idf-sys` 0.39.1 builds with the current version, 0.2.192.
 
 ## 2.1.2 — 2027-01-01

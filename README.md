@@ -13,8 +13,9 @@ Firmware changes and upgrade milestones are recorded in the [changelog](CHANGELO
 
 ## Web UI
 
-The **Overview** tab shows the current meter reading, station Wi-Fi RSSI, and the wMBus RSSI and age of the last
-successfully decoded reading from the configured meter. Unlock with your admin token to open the other tabs:
+The **Overview** tab shows the current meter reading, station Wi-Fi RSSI, the wMBus RSSI and age of the last
+successfully decoded reading from the configured meter, and whether MQTT is connected. Unlock with your admin token to
+open the other tabs:
 
 - **Meters**: your meter and the other meters nearby, updated live
 - **Settings**: Wi-Fi, meter, MQTT, and ESPHome settings
@@ -23,8 +24,12 @@ successfully decoded reading from the configured meter. Unlock with your admin t
 
 Each tab has its own address. The browser keeps the token through reloads until you close its tab or select **Lock**.
 
-Askama renders the HTML from `templates/`. `build.rs` compresses the files in `static/` and embeds them in the
-firmware so the device can serve them with `Content-Encoding: gzip`.
+The eye button in a password field shows its content. Saved passwords and the meter key appear as dots, and the browser
+fetches them only when you press the eye.
+
+The page follows the light or dark mode of the browser and looks like those of `esp32temp` and `esp32clock`. `build.rs`
+compresses the files in `static/` and embeds them in the firmware so the device can serve them with
+`Content-Encoding: gzip`.
 
 ## Hardware
 
@@ -64,6 +69,12 @@ The firmware then reads the packet and validates the sync bytes.
 
 ## Building & Flashing
 
+### Upgrade to 2.2
+
+Update from 2.x [over the air](#ota-firmware-update). The settings carry over and are saved in a new format from then on.
+A return to 2.1 finds them as they were before the update. Scripts that read `mqtt_url_set` from `GET /conf` need
+`mqtt_url` or `mqtt_password_set` instead.
+
 ### Upgrade to 2.0
 
 Version 2.0 corrects `info_codes` and adds alarm flags. Update any automation that uses `info_codes`, as described
@@ -78,7 +89,7 @@ reports `ESP-IDF v6.1.1`.
 The flash helpers write the firmware and existing partition table, clear `otadata` to reset slot selection, and
 preserve the separate NVS settings partition.
 
-The firmware loads settings from `cfg_v2` or imports a compatible legacy `cfg` record, such as one saved by 1.8.0.
+The firmware loads settings from `cfg_v3`, or converts those of 2.x in `cfg_v2` or of 1.x in `cfg`.
 If you have yet to set an admin token, briefly press BOOT after flashing, open the
 [setup access point](#ap-mode-recovery--local-setup), and save a token. Leave credential fields blank in the form
 to keep their current values.
@@ -146,7 +157,7 @@ cargo install --locked espflash cargo-espflash ldproxy
 ### ESP-IDF Version Compatibility
 
 The firmware builds against ESP-IDF `v6.1.1`. Both targets use `espidf_picolibc` to match ESP-IDF's C library.
-The Rust bindings are `esp-idf-sys` `0.39.0`, `esp-idf-hal` `0.48.0`, and `esp-idf-svc` `0.54.2`.
+The Rust bindings are `esp-idf-sys` `0.39.1`, `esp-idf-hal` `0.48.1`, and `esp-idf-svc` `0.54.3`.
 
 ### Dependency Maintenance
 
@@ -185,9 +196,10 @@ and Python 3.
 
 ## Configuration
 
-Device configuration is persisted in NVS (Non-Volatile Storage) as a single Postcard-serialized blob
-with CRC-32 integrity checking under key `cfg_v2`. The firmware can read settings from the previous format and
-leaves that copy available to the previous OTA slot. An erased board starts with defaults.
+Device configuration is persisted in NVS (Non-Volatile Storage) as a Postcard-serialized blob with CRC-32 integrity
+checking under key `cfg_v3`, and the MQTT CA certificate under `mqtt_ca`. The firmware reads settings in the previous
+formats and leaves that copy in place. After a return to older firmware, the settings are as they were before the
+update. An erased board starts with defaults.
 
 | Parameter        | Description                           | Default                  |
 |------------------|---------------------------------------|--------------------------|
@@ -203,17 +215,21 @@ leaves that copy available to the previous OTA slot. An erased board starts with
 | `esphome_enable` | Enable ESPHome native API listener    | false                    |
 | `mqtt_enable`    | Enable MQTT publishing                | false                    |
 | `mqtt_discovery` | Publish Home Assistant discovery      | false                    |
-| `mqtt_url`       | MQTT broker URL                       | `mqtt://mqtt.local:1883` |
+| `mqtt_url`       | MQTT broker URL, `mqtt://` or `mqtts://` | `mqtt://mqtt.local:1883` |
 | `mqtt_topic`     | MQTT topic prefix                     | `watermeter`             |
+| `mqtt_username`  | MQTT username, optional               | (empty)                  |
+| `mqtt_password`  | MQTT password, optional               | (empty)                  |
+| `mqtt_verify`    | Check the broker's TLS certificate    | true                     |
+| `mqtt_ca`        | Private CA or self-signed certificate of the broker, PEM | (empty) |
 | `meter_id`       | Target meter serial (8 hex chars)     | (empty)                  |
 | `meter_key`      | AES-128 decryption key (32 hex chars) | (empty)                  |
 
 For first-time setup, briefly press BOOT, join `esp32multical21`, and open `http://10.42.42.1/`. Choose an admin
 token of 16 to 128 printable ASCII characters without spaces, enter your settings, and save. The board reboots
 into station mode. Use the same token to unlock administration at `http://<device-ip>/` or on the setup network.
-Settings responses omit the Wi-Fi password, meter key, and MQTT broker URL. Blank fields preserve saved values.
-Use the clear checkboxes to remove a saved Wi-Fi password or meter key. The admin interface uses plain HTTP, so
-use it on a trusted network.
+Select **Open network, no password** to remove a saved Wi-Fi password. Empty the field to remove a saved meter key or
+MQTT password. The admin interface uses plain HTTP, and the eye buttons send saved passwords over it, so use it on a
+trusted network.
 
 To find your meter, connect the board to Wi-Fi in station mode, unlock administration, and open **Meters**. The tab
 shows the configured meter with its reading and refreshes the list of heard meters every three seconds while the tab
@@ -266,16 +282,21 @@ Include `admin_token` in the first settings submission.
 |--------|------|---------|-------|
 | GET | `/`, `/meters`, `/settings`, `/maintenance`, `/live-log` | Web UI, one address for each tab | |
 | GET | `/uptime` | Uptime in seconds | |
-| GET | `/status` | Wi-Fi RSSI, last valid wMBus RSSI and age, and device status | |
+| GET | `/status` | Firmware, Wi-Fi RSSI, last valid wMBus RSSI and age, MQTT state, and whether the token is valid (`admin`) | |
 | GET | `/meter` | Last decoded reading | |
 | GET | `/nearby` | Configured meter's reading and up to 20 heard meters, with signal strength | Yes |
 | GET | `/conf` | Settings with secrets omitted | Yes |
+| GET | `/conf/secrets` | Wi-Fi password, MQTT password, and meter key, once an admin token has been set | Yes |
 | POST | `/conf` | Save JSON settings and reboot | Yes |
 | GET | `/log` | Recent firmware log | Yes |
 | GET | `/log/live` | Recent log followed by new lines as they arrive | Yes |
 | POST | `/reset_conf` | Restore defaults and reboot | Yes |
 | POST | `/fw` | Download firmware from form field `url`, with optional HTTPS trust from `ca_pem`, or `insecure=true` to accept any certificate | Yes |
 | POST | `/fw/upload` | Write a firmware image supplied as the raw request body | Yes |
+
+`POST /conf` takes all settings. An empty `wifi_pass`, `mqtt_password`, or `meter_key` keeps the saved one, and
+`clear_wifi_pass`, `clear_mqtt_password`, or `clear_meter_key` set to `true` removes it. The MQTT password is also
+removed if the broker's host changes and the request has no new password.
 
 ### Meter Reading Response
 
@@ -321,13 +342,13 @@ MQTT pauses to free memory during the update and resumes if the update fails. Th
 stay available during the update.
 
 For HTTPS, the device verifies the server certificate using its public CA bundle by default. If you run a local
-server with your own CA, paste its PEM certificate into **CA certificate for a private HTTPS server** to use it in
-place of the public bundle for that download. The device clock must be synchronized for verified HTTPS downloads.
+server with your own CA, paste its PEM certificate under **Private CA** to use it in place of the public bundle for that
+download. The device clock must be synchronized for verified HTTPS downloads.
 Use an image upload from the browser when the device is offline in the recovery network.
 
-For a development server with a self-signed or otherwise unverifiable certificate, select **Skip TLS certificate
-verification**. The device then accepts any certificate for that one download and does not need a synchronized clock.
-The setting is not saved, and MQTT over TLS still verifies its broker.
+For a development server with a self-signed or otherwise unverifiable certificate, select **Skip the TLS
+certificate check**. The device then accepts any certificate for that one download and does not need a synchronized
+clock. The choice is not saved, and MQTT has its own setting for this.
 
 > **Warning:** Without verification, HTTPS protects the download no better than plain HTTP against someone who can
 > intercept the connection. The chip, project, and version checks do not prove where an image came from. Use
@@ -346,8 +367,8 @@ HTTPS.
 2. Back up the private key somewhere safe. If you lose it, you need USB flashing to install new firmware.
 3. Run `./make_ota_image_c3` or `./make_ota_image_wroom32`. The build embeds the public key and the script signs the
    image.
-4. Install the image over OTA or USB-flash the keyed build with `./flash_c3` or `./flash_wroom32`. The web UI then
-   shows **OTA signature required**.
+4. Install the image over OTA or USB-flash the keyed build with `./flash_c3` or `./flash_wroom32`. The Overview
+   then shows that the OTA signature is required.
 
 To keep the private key elsewhere, move it and set `OTA_SIGNING_KEY` to its path when making images. Signed images also
 install on firmware without a key, including 1.x.
@@ -372,7 +393,7 @@ python3 sign_ota_image.py firmware-c3.bin ~/old-ota-key/ota_signing_key.pem ~/ol
 ```
 
 Install `firmware-c3.bin` in the **Maintenance** tab as usual. For an ESP-WROOM-32, use `./make_ota_image_wroom32` and
-`firmware-wroom32.bin`. The web UI then shows **OTA signature not required**, and later images need no signature.
+`firmware-wroom32.bin`. The Overview then shows that the OTA signature is not required, and later images need none.
 Keep the old key until every device that requires it has been updated.
 
 If you lost the private key, move the public key out of `keys/` and run `./flash_c3` or `./flash_wroom32`. USB
@@ -453,7 +474,11 @@ It checks for new readings every two seconds and publishes uptime on connection 
 Volumes are published both in liters and cubic meters.
 MQTT uses QoS 1 and retains `{topic}/meter`. With discovery enabled, it also retains uptime, discovery messages,
 and the device availability at `{topic}/status`.
-For `mqtts://`, the device uses the public CA bundle and waits for time sync before connecting.
+For `mqtts://`, the device checks the broker's certificate against the public CA bundle, or against the saved
+certificate if there is one (at most 3,072 characters), and waits for time sync before connecting. The certificate must
+name the host or address in the broker URL. With **Check the broker's TLS certificate** off, the connection is encrypted,
+but anyone able to intercept it can pose as the broker and read the password. Firmware older than 2.2 took a login from
+the broker URL (`mqtt://user:password@host`). Such a login moves to the username and password settings.
 The MQTT client ID is derived from the device MAC address: `esp32multical21_XXXXXXXXXXXX`.
 MQTT is disabled in AP mode.
 
@@ -538,8 +563,7 @@ AP recovery mode runs the button handler, HTTP server, and the Wi-Fi access poin
 | File                         | Purpose                                                    |
 |------------------------------|------------------------------------------------------------|
 | `build.rs`                   | Build metadata plus gzip compression of embedded static assets |
-| `static/`                    | Web UI static files (`logo.svg`, `form.js`, `index.css`)      |
-| `templates/`                 | Askama HTML templates                                         |
+| `static/`                    | Web UI (`index.html`, `form.js`, `index.css`, `logo.svg`)     |
 | `src/bin/esp32multical21.rs` | Entry point, hardware init, task orchestration             |
 | `src/lib.rs`                 | Re-exports, common types, firmware/AP/LED constants        |
 | `src/state.rs`               | `MyState` struct — shared concurrent state and LED control |
@@ -551,6 +575,8 @@ AP recovery mode runs the button handler, HTTP server, and the Wi-Fi access poin
 | `src/measure.rs`             | Radio RX loop — waits for networking and parses meter frames |
 | `src/mqtt_sender.rs`         | MQTT client lifecycle and publishing                       |
 | `core/src/mqtt_discovery.rs` | Home Assistant discovery payloads                         |
+| `core/src/broker.rs`         | MQTT broker URL: scheme, host, and login                  |
+| `core/src/pem.rs`            | Check of pasted certificates                              |
 | `src/apiserver.rs`           | Axum HTTP routes and web administration                   |
 | `src/logging.rs`             | Serial logging and the bounded live log                    |
 | `src/ota.rs`                 | Firmware and signature validation, streaming OTA worker   |

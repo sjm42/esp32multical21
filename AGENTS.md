@@ -5,8 +5,8 @@ This repository contains Rust firmware for ESP32 + CC1101.
 
 - `src/bin/esp32multical21.rs`: firmware entry point and task orchestration.
 - `src/*.rs`: firmware modules (`apiserver`, `wifi`, `mqtt_sender`, `measure`, `ota`, etc.).
-- `core/`: hardware-independent code (`wmbus`, `multical21`, `mqtt_discovery`) with tests that run on the build host.
-- `templates/`: Askama HTML templates used by the web UI.
+- `core/`: hardware-independent code (`wmbus`, `multical21`, `mqtt_discovery`, `broker`) with tests that run on the build host.
+- `static/`: the web UI, compressed by `build.rs`. Its look and the password fields follow `esp32clock` and `esp32temp`.
 - `.cargo/config.toml`: chip target, runner, and ESP-IDF build settings.
 - `partitions.csv`, `sdkconfig.defaults`: flash layout and ESP-IDF defaults.
 - Helper scripts: `flash_c3`, `flash_wroom32`, `flash_runner` (the Cargo runner), `make_ota_image_c3`, `make_ota_image_wroom32`, `make_ota_key`, `sign_if_keyed`, `sign_ota_image.py`, and `docker-build.sh`.
@@ -20,9 +20,12 @@ This repository contains Rust firmware for ESP32 + CC1101.
 - In station mode, the radio can discover nearby meter IDs before a meter ID and key are configured. The HTTP API
   exposes the bounded list at admin-protected `GET /nearby`, and `/meters` serves the web UI tab.
 - USB flashing uses the build's rollback-enabled bootloader via `flash_runner`, clears `otadata`, and preserves NVS.
-- On boot the firmware reads `cfg_v2` and falls back to `cfg`.
+- On boot the firmware reads `cfg_v3` and falls back to `cfg_v2` and `cfg`, which stay in place for a rollback. The field
+  order of each is its storage format, so new settings need a new key and a conversion. The MQTT CA is under `mqtt_ca`.
+- `GET /conf` leaves out the secrets in `SECRETS`. Only `GET /conf/secrets` returns them, and only once an admin token is set.
 - OTA downloads verify HTTPS certificates by default. `insecure=true` on `POST /fw` skips this for one download through
-  a per-connection hook in `src/ota.rs`. Keep `CONFIG_ESP_TLS_SKIP_SERVER_CERT_VERIFY` off, since it affects MQTT too.
+  a per-connection hook in `src/ota.rs`, and MQTT uses the same hook when `mqtt_verify` is off. Keep
+  `CONFIG_ESP_TLS_SKIP_SERVER_CERT_VERIFY` off, since it changes the default for both.
 - With `keys/ota_public_key.der` present, `build.rs` embeds it and the firmware accepts only signed OTA images. The trailer
   format lives in `core/src/signature.rs` and `sign_ota_image.py`; keep them in step.
 - Updates pause MQTT while the admin-protected live log remains available at `GET /log/live`.
@@ -50,7 +53,7 @@ Run from repository root:
 
 ## Toolchain & ESP-IDF Compatibility
 - The configured ESP-IDF version is `v6.1.1` in `.cargo/config.toml`. Both targets use `espidf_picolibc`.
-- The published Rust stack is `esp-idf-sys` 0.39.0, `esp-idf-hal` 0.48.0, and `esp-idf-svc` 0.54.2.
+- The published Rust stack is `esp-idf-sys` 0.39.1, `esp-idf-hal` 0.48.1, and `esp-idf-svc` 0.54.3.
 - Native commands require `espup` and the exported `esp` toolchain. Docker builds use Espressif's all-target toolchain image.
 
 ## Dependency Update Notes
@@ -91,4 +94,4 @@ Recent history uses short, imperative messages (for example, `cargo update`, `Cl
 
 - Keep commit subjects concise and imperative; one logical change per commit.
 - PRs should include: purpose, key technical changes, validation steps/commands, and hardware test notes.
-- Link related issues and include API/UI screenshots only when endpoints or templates changed.
+- Link related issues and include API/UI screenshots only when endpoints or the web UI changed.

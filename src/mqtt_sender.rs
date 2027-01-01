@@ -1,13 +1,51 @@
-use std::sync::atomic::Ordering::SeqCst;
+use std::{
+    ffi::{CString, c_void},
+    sync::atomic::Ordering::{Relaxed, SeqCst},
+};
 
 use embedded_svc::mqtt::client::EventPayload;
-use multical21_core::mqtt_discovery;
+use esp_idf_svc::tls::X509;
+use multical21_core::{broker, mqtt_discovery};
 use tokio::sync::watch;
 
 use crate::*;
 
 const DISCOVERY_NVS_KEY: &str = "mqtt_discovery";
 const PUBLISH_INTERVAL: Duration = Duration::from_secs(60);
+/// A TLS handshake runs on this stack.
+const TASK_STACK_BYTES: usize = 8 * 1024;
+
+/// How to check the broker's certificate.
+#[derive(Clone, Copy, Default)]
+struct Tls {
+    ca: Option<X509<'static>>,
+    attach: Option<unsafe extern "C" fn(*mut c_void) -> esp_idf_sys::esp_err_t>,
+}
+
+impl Tls {
+    fn new(settings: &DeviceSettings) -> Self {
+        if !settings.mqtt_verify {
+            warn!("MQTT: the broker's TLS certificate will not be checked");
+            return Self {
+                ca: None,
+                attach: Some(ota::skip_verification),
+            };
+        }
+        if let Ok(pem) = CString::new(settings.mqtt_ca.as_str())
+            && !pem.is_empty()
+        {
+            // ESP-IDF keeps a pointer to it. This happens once after a restart, so leaking it does no harm.
+            return Self {
+                ca: Some(X509::pem(Box::leak(pem.into_boxed_c_str()))),
+                attach: None,
+            };
+        }
+        Self {
+            ca: None,
+            attach: Some(esp_idf_sys::esp_crt_bundle_attach),
+        }
+    }
+}
 
 pub async fn run_mqtt(state: Arc<Pin<Box<MyState>>>) -> AppResult<()> {
     let config = state.config.read().await.clone();
@@ -15,10 +53,17 @@ pub async fn run_mqtt(state: Arc<Pin<Box<MyState>>>) -> AppResult<()> {
         std::future::pending::<()>().await;
     }
 
-    let tls = config.settings.mqtt_url.starts_with("mqtts://");
+    let uses_tls = broker::tls(&config.settings.mqtt_url).unwrap_or_default();
+    let tls = if uses_tls {
+        Tls::new(&config.settings)
+    } else {
+        Tls::default()
+    };
+    // The dates of a certificate cannot be checked without the time.
+    let needs_clock = uses_tls && config.settings.mqtt_verify;
     let mut backoff = 1;
     loop {
-        if state.updating.load(SeqCst) || !*state.net_up.read().await || tls && !clock_is_set() {
+        if state.updating.load(SeqCst) || !*state.net_up.read().await || needs_clock && !clock_is_set() {
             sleep(Duration::from_secs(2)).await;
             continue;
         }
@@ -26,9 +71,10 @@ pub async fn run_mqtt(state: Arc<Pin<Box<MyState>>>) -> AppResult<()> {
         let result = tokio::select! {
             biased;
             () = Box::pin(wait_for_update(&state)) => None,
-            result = Box::pin(session(&state, &config)) => Some(result),
+            result = Box::pin(session(&state, &config, tls)) => Some(result),
         };
         state.mqtt_active.store(false, SeqCst);
+        state.mqtt_online.store(false, Relaxed);
         let Some(result) = result else {
             info!("MQTT paused for firmware update");
             while state.updating.load(SeqCst) {
@@ -51,7 +97,11 @@ async fn wait_for_update(state: &MyState) {
     }
 }
 
-async fn session(state: &MyState, config: &MyConfig) -> AppResult<()> {
+async fn session(state: &MyState, config: &MyConfig, tls: Tls) -> AppResult<()> {
+    let settings = &config.settings;
+    // MQTT 3.1.1 does not allow a password without a username.
+    let username = Some(settings.mqtt_username.as_str()).filter(|username| !username.is_empty());
+    let password = username.and(Some(settings.mqtt_password.as_str()).filter(|password| !password.is_empty()));
     let id = state.my_id.read().await.clone();
     let status_topic = format!("{}/status", config.settings.mqtt_topic);
     let (client, conn) = mqtt::client::EspAsyncMqttClient::new(
@@ -59,7 +109,11 @@ async fn session(state: &MyState, config: &MyConfig) -> AppResult<()> {
         &mqtt::client::MqttClientConfiguration {
             client_id: Some(&id),
             keep_alive_interval: Some(Duration::from_secs(25)),
-            crt_bundle_attach: Some(esp_idf_sys::esp_crt_bundle_attach),
+            username,
+            password,
+            server_certificate: tls.ca,
+            crt_bundle_attach: tls.attach,
+            task_stack: TASK_STACK_BYTES,
             lwt: config.mqtt_discovery.then_some(mqtt::client::LwtConfiguration {
                 topic: &status_topic,
                 payload: b"offline",
@@ -73,7 +127,7 @@ async fn session(state: &MyState, config: &MyConfig) -> AppResult<()> {
     let (link, events) = watch::channel(false);
     tokio::select! {
         result = Box::pin(data_sender(state, config, &id, &status_topic, client, events)) => result,
-        result = Box::pin(event_loop(conn, link)) => result,
+        result = Box::pin(event_loop(state, conn, link)) => result,
     }
 }
 
@@ -166,17 +220,27 @@ async fn publish(
     Ok(())
 }
 
-async fn event_loop(mut conn: mqtt::client::EspAsyncMqttConnection, link: watch::Sender<bool>) -> AppResult<()> {
+async fn event_loop(
+    state: &MyState,
+    mut conn: mqtt::client::EspAsyncMqttConnection,
+    link: watch::Sender<bool>,
+) -> AppResult<()> {
     loop {
         match Box::pin(conn.next()).await?.payload() {
             EventPayload::Connected(_) => {
-                info!("MQTT connected");
+                info!("MQTT connected, {} bytes of memory free", unsafe {
+                    esp_idf_sys::esp_get_free_heap_size()
+                });
+                state.mqtt_online.store(true, Relaxed);
                 link.send_replace(true);
             }
             EventPayload::Disconnected => {
+                // Also follows every failed attempt to connect.
                 warn!("MQTT disconnected");
+                state.mqtt_online.store(false, Relaxed);
                 link.send_replace(false);
             }
+            EventPayload::Error(error) => warn!("MQTT: {error}"),
             _ => {}
         }
     }

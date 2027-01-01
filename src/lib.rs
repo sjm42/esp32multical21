@@ -3,7 +3,6 @@
 #![warn(clippy::large_futures)]
 
 pub use std::{
-    any::Any,
     net,
     pin::Pin,
     sync::{Arc, atomic::AtomicU32},
@@ -11,7 +10,6 @@ pub use std::{
 };
 
 pub use anyhow::bail;
-pub use askama::Template;
 pub use esp_idf_hal::{
     delay::FreeRtos,
     gpio::{AnyInputPin, Input, InputPin, Output, PinDriver, Pull},
@@ -75,6 +73,8 @@ pub enum AppError {
     Radio(#[from] crate::radio::Cc1101RadioError),
     #[error("{0}")]
     Message(String),
+    #[error("{0:#}")]
+    Other(#[from] anyhow::Error),
 }
 
 #[derive(Clone, Debug, Serialize)]

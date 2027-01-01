@@ -10,7 +10,7 @@ use axum::{
     },
     http::{HeaderMap, Response, StatusCode, header},
     middleware::{self, Next},
-    response::{Html, IntoResponse},
+    response::IntoResponse,
     routing::{get, post},
 };
 use embedded_svc::ota::SlotState;
@@ -20,6 +20,7 @@ use hyper_util::{
     rt::{TokioIo, TokioTimer},
     service::TowerToHyperService,
 };
+use multical21_core::{broker, is_certificate};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use tokio::{net::TcpListener, sync::Semaphore};
@@ -49,8 +50,8 @@ enum ApiError {
 }
 
 impl ApiError {
-    fn bad_request(message: impl Into<String>) -> Self {
-        Self::Request(StatusCode::BAD_REQUEST, message.into())
+    fn bad_request(message: impl ToString) -> Self {
+        Self::Request(StatusCode::BAD_REQUEST, message.to_string())
     }
 }
 
@@ -81,6 +82,8 @@ macro_rules! static_handler {
                 [
                     (header::CONTENT_TYPE, $content_type),
                     (header::CONTENT_ENCODING, "gzip"),
+                    // The parts of the page must come from the same firmware.
+                    (header::CACHE_CONTROL, "no-cache"),
                 ],
                 Bytes::from_static(include_bytes!(concat!(env!("OUT_DIR"), "/", $file))),
             )
@@ -88,6 +91,7 @@ macro_rules! static_handler {
     };
 }
 
+static_handler!(get_index, "text/html; charset=utf-8", "index.html.gz");
 static_handler!(get_logo, "image/svg+xml", "logo.svg.gz");
 static_handler!(get_form_js, "text/javascript; charset=utf-8", "form.js.gz");
 static_handler!(get_index_css, "text/css; charset=utf-8", "index.css.gz");
@@ -124,6 +128,7 @@ pub async fn run_api_server(state: SharedState) -> AppResult<()> {
         .route("/log", get(get_log))
         .route("/log/live", get(get_live_log))
         .route("/conf", get(get_conf).post(set_conf))
+        .route("/conf/secrets", get(get_secrets))
         .route("/meter", get(get_meter))
         .route("/nearby", get(get_nearby))
         .route("/reset_conf", post(reset_conf))
@@ -175,35 +180,35 @@ async fn during_update(State(state): State<SharedState>, request: Request, next:
     Box::pin(next.run(request)).await
 }
 
-async fn get_index(State(state): State<SharedState>) -> ApiResult<Response<Body>> {
-    let value_tuple: (&str, &dyn Any) = ("ota_slot", &state.ota_slot);
-    let template = DeviceSettings {
-        wifi_ssid: String::new(),
-        ..DeviceSettings::default()
-    };
-    let index = template
-        .render_with_values(&value_tuple)
-        .context("Could not render index")?;
-    Ok(([(header::CACHE_CONTROL, "no-store")], Html(index)).into_response())
-}
-
 pub async fn get_uptime(State(state): State<SharedState>) -> Json<Uptime> {
     Json(Uptime { uptime: state.uptime() })
 }
 
-async fn get_status(State(state): State<SharedState>) -> impl IntoResponse {
+async fn get_status(State(state): State<SharedState>, headers: HeaderMap) -> impl IntoResponse {
     let wifi_rssi_dbm = *state.wifi_rssi_dbm.read().await;
     let meter = state.meter_reception.read().await.as_ref().map(
         |sample| serde_json::json!({"rssi_dbm": sample.rssi_dbm, "age_s": sample.received_at.elapsed().as_secs()}),
     );
-    let admin_token_set = state.config.read().await.admin_token_hash.is_some();
+    let device = state.my_id.read().await.clone();
+    let config = state.config.read().await;
+    let mqtt_enabled = config.settings.mqtt_enable && !state.ap_mode;
+    let mqtt_tls = mqtt_enabled && broker::tls(&config.settings.mqtt_url).unwrap_or_default();
     (
         [(header::CACHE_CONTROL, "no-store")],
         Json(serde_json::json!({
+            "device": device,
+            "firmware": FW_VERSION,
+            "hardware": HW_TARGET,
+            "ota_slot": state.ota_slot,
             "wifi_rssi_dbm": wifi_rssi_dbm,
             "wmbus": meter,
             "setup": state.ap_mode,
-            "admin_token_set": admin_token_set,
+            "admin": may_configure(&state, &config, &headers).is_ok(),
+            "admin_token_set": config.admin_token_hash.is_some(),
+            "mqtt_enabled": mqtt_enabled,
+            "mqtt_online": state.mqtt_online.load(Relaxed),
+            "mqtt_tls": mqtt_tls,
+            "mqtt_verified": mqtt_tls && config.settings.mqtt_verify,
             "signed_updates_only": SIGNED_UPDATES_ONLY,
             "updating": state.updating.load(Relaxed),
             "uptime_s": state.uptime(),
@@ -245,12 +250,10 @@ fn log_headers() -> [(header::HeaderName, &'static str); 2] {
 
 async fn get_conf(State(state): State<SharedState>, headers: HeaderMap) -> ApiResult<impl IntoResponse> {
     let config = state.config.read().await;
-    if !state.ap_mode || config.admin_token_hash.is_some() {
-        require_admin(&config.admin_token_hash, &headers)?;
-    }
+    may_configure(&state, &config, &headers)?;
     let mut redacted = serde_json::to_value(&config.settings).context("Could not serialize settings")?;
     if let Some(fields) = redacted.as_object_mut() {
-        for secret in ["wifi_pass", "meter_key", "mqtt_url"] {
+        for secret in SECRETS {
             fields.remove(secret);
         }
         fields.insert("mqtt_discovery".into(), config.mqtt_discovery.into());
@@ -261,10 +264,27 @@ async fn get_conf(State(state): State<SharedState>, headers: HeaderMap) -> ApiRe
             "ok": true, "config": redacted,
             "wifi_password_set": !config.settings.wifi_pass.is_empty(),
             "meter_key_set": !config.settings.meter_key.is_empty(),
-            "mqtt_url_set": !config.settings.mqtt_url.is_empty(),
+            "mqtt_password_set": !config.settings.mqtt_password.is_empty(),
             "enroll": config.admin_token_hash.is_none(),
         })),
     ))
+}
+
+/// The secrets that `get_conf` leaves out. Before an admin token is set, nobody gets them.
+async fn get_secrets(State(state): State<SharedState>, headers: HeaderMap) -> ApiResult<impl IntoResponse> {
+    let config = state.config.read().await;
+    may_configure(&state, &config, &headers)?;
+    if config.admin_token_hash.is_none() {
+        return Err(ApiError::Request(
+            StatusCode::FORBIDDEN,
+            "Saved passwords can be shown only after an admin token has been set".into(),
+        ));
+    }
+    let mut secrets = serde_json::to_value(&config.settings).context("Could not serialize settings")?;
+    if let Some(fields) = secrets.as_object_mut() {
+        fields.retain(|name, _| SECRETS.contains(&name.as_str()));
+    }
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(secrets)))
 }
 
 pub async fn get_meter(State(state): State<SharedState>) -> Response<Body> {
@@ -284,6 +304,8 @@ struct SettingsRequest {
     admin_token: String,
     #[serde(default)]
     clear_wifi_pass: bool,
+    #[serde(default)]
+    clear_mqtt_password: bool,
     #[serde(default)]
     clear_meter_key: bool,
 }
@@ -346,6 +368,14 @@ fn require_admin(expected: &Option<[u8; 32]>, headers: &HeaderMap) -> ApiResult<
     Err(ApiError::Request(StatusCode::UNAUTHORIZED, message.into()))
 }
 
+/// The setup network needs no token until one has been set.
+fn may_configure(state: &MyState, config: &MyConfig, headers: &HeaderMap) -> ApiResult<()> {
+    if state.ap_mode && config.admin_token_hash.is_none() {
+        return Ok(());
+    }
+    require_admin(&config.admin_token_hash, headers)
+}
+
 async fn set_conf(
     State(state): State<SharedState>,
     headers: HeaderMap,
@@ -356,9 +386,7 @@ async fn set_conf(
     let mut settings = request.settings;
     let mut nvs = state.nvs.write().await;
     let mut current = state.config.write().await;
-    if !state.ap_mode || current.admin_token_hash.is_some() {
-        require_admin(&current.admin_token_hash, &headers)?;
-    }
+    may_configure(&state, &current, &headers)?;
     let mut admin_token_hash = current.admin_token_hash;
     if !request.admin_token.is_empty() || admin_token_hash.is_none() {
         let token = request.admin_token;
@@ -383,6 +411,15 @@ async fn set_conf(
     if settings.mqtt_url.is_empty() {
         settings.mqtt_url.clone_from(&current.settings.mqtt_url);
     }
+    // Never send the password of one broker to another.
+    if request.clear_mqtt_password {
+        settings.mqtt_password.clear();
+    } else if settings.mqtt_password.is_empty()
+        && broker::host(&settings.mqtt_url) == broker::host(&current.settings.mqtt_url)
+    {
+        settings.mqtt_password.clone_from(&current.settings.mqtt_password);
+    }
+    settings.validate_mqtt().map_err(ApiError::bad_request)?;
     if settings.v4mask > 30 {
         return Err(ApiError::bad_request("IPv4 mask bits must be between 0 and 30"));
     }
@@ -402,7 +439,9 @@ async fn set_conf(
         mqtt_discovery: request.mqtt_discovery,
         admin_token_hash,
     };
-    config.to_nvs(&mut nvs).context("Could not save settings")?;
+    config
+        .to_nvs(&mut nvs)
+        .map_err(|error| ApiError::bad_request(format!("{error:#}")))?;
     *current = config;
     drop(current);
     drop(nvs);
@@ -442,12 +481,7 @@ async fn update_fw(
             "Use an HTTP(S) firmware URL of at most 512 bytes",
         ));
     }
-    if !ca_pem.is_empty()
-        && (!https
-            || ca_pem.len() > MAX_CA_PEM_BYTES
-            || !ca_pem.starts_with("-----BEGIN CERTIFICATE-----")
-            || !ca_pem.ends_with("-----END CERTIFICATE-----"))
-    {
+    if !ca_pem.is_empty() && !(https && is_certificate(ca_pem, MAX_CA_PEM_BYTES)) {
         return Err(ApiError::bad_request(
             "Use HTTPS and a PEM CA certificate of at most 4096 bytes",
         ));

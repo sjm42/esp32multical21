@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="en">
+
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>esp32multical21</title>
+    <link rel="icon" type="image/svg+xml" href="/logo.svg">
+    <link rel="stylesheet" href="/index.css">
+    <script src="/form.js" defer></script>
+</head>
+
+<body>
+<template id="eye">
+    <button type="button" class="eye" aria-pressed="false" aria-label="Show" title="Show">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8"
+            stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>
+            <path class="slash" d="M4 20 20 4"/>
+        </svg>
+    </button>
+</template>
+
+<div class="app">
+<header class="masthead">
+    <a class="brand" href="/" data-page-link>
+        <img src="/logo.svg" alt="" width="48" height="48">
+        <span><b>esp32multical21</b><small id="device">Water meter</small></span>
+    </a>
+    <div class="session">
+        <div class="badges" role="status">
+            <span class="badge" id="mode">Connecting</span>
+            <span class="badge" id="access" hidden></span>
+        </div>
+        <form class="row" name="login" id="login" hidden>
+            <input type="password" id="token" autocomplete="current-password" placeholder="Admin token"
+                aria-label="Admin token" maxlength="128" data-secret required>
+            <button type="submit">Unlock</button>
+        </form>
+        <button type="button" id="lock" hidden>Lock</button>
+    </div>
+</header>
+
+<nav class="tabs" aria-label="Sections">
+    <a href="/" data-page-link aria-current="page">Overview</a>
+    <a href="/meters" data-page-link hidden>Meters</a>
+    <a href="/settings" data-page-link hidden>Settings</a>
+    <a href="/maintenance" data-page-link hidden>Maintenance</a>
+    <a href="/live-log" data-page-link hidden>Log</a>
+</nav>
+
+<main>
+<p id="notice" role="status"></p>
+<p id="status-error" class="form-status is-error" role="status" hidden></p>
+<p id="locked" class="form-status" role="status" hidden>Unlock with the admin token to open that page.</p>
+<p id="no-token" class="form-status" hidden>No admin token is set, so the settings are locked. Press the BOOT button briefly, join
+    the Wi-Fi network <strong>esp32multical21</strong>, and open <strong>http://10.42.42.1/</strong> to set one.</p>
+
+<section class="page" id="overview">
+    <h1>Overview</h1>
+    <article class="panel">
+        <h2>Meter reading</h2>
+        <div id="meter"><p class="hint">Loading…</p></div>
+    </article>
+    <article class="panel">
+        <h2>Device</h2>
+        <dl class="facts" id="status"></dl>
+    </article>
+</section>
+
+<section class="page" id="meters" hidden>
+    <h1>Meters nearby</h1>
+    <p class="hint" id="meters-note" role="status">Listening…</p>
+    <div class="meter-cards" id="meter-cards"></div>
+</section>
+
+<section class="page" id="settings" hidden>
+    <h1>Settings</h1>
+    <form name="settings" autocomplete="off">
+        <fieldset disabled>
+            <article class="panel">
+                <h2>Water meter</h2>
+                <div class="grid">
+                    <label>Meter ID<input type="text" id="meter_id" name="meter_id" maxlength="8" pattern="[0-9A-Fa-f]{8}"
+                            title="8 digits" spellcheck="false" autocomplete="off">
+                        <small>The 8 digits of the serial number. The Meters page lists those nearby.</small></label>
+                    <label>Key
+                        <input type="password" id="meter_key" name="meter_key" minlength="32" maxlength="32" autocomplete="new-password"
+                            data-secret data-optional>
+                        <small>32 hexadecimal digits, from the water company.</small></label>
+                </div>
+            </article>
+
+            <article class="panel">
+                <h2>MQTT</h2>
+                <label class="choice"><input type="checkbox" id="mqtt_enable" name="mqtt_enable"> Publish the readings to an MQTT broker</label>
+                <div class="grid">
+                    <label>Broker<input type="text" id="mqtt_url" name="mqtt_url" spellcheck="false" placeholder="mqtts://broker.example:8883">
+                        <small>mqtt:// is unencrypted, mqtts:// uses TLS.</small></label>
+                    <label>Topic<input type="text" id="mqtt_topic" name="mqtt_topic" spellcheck="false">
+                        <small>The start of every topic. Give each device its own.</small></label>
+                    <label>Username <span class="hint">(optional)</span>
+                        <input type="text" id="mqtt_username" name="mqtt_username" maxlength="128" spellcheck="false" autocomplete="off"></label>
+                    <label>Password <span class="hint">(optional)</span>
+                        <input type="password" id="mqtt_password" name="mqtt_password" maxlength="128" autocomplete="new-password"
+                            data-secret data-optional></label>
+                </div>
+                <label class="choice"><input type="checkbox" id="mqtt_discovery" name="mqtt_discovery"> Home Assistant discovery</label>
+                <label class="choice"><input type="checkbox" id="mqtt_verify" name="mqtt_verify"> Check the broker's TLS certificate</label>
+                <p class="hint" id="verify-off" hidden>The connection is encrypted, but anyone able to intercept it can pose as the
+                    broker and read the MQTT password. For a self-signed broker you can keep the check on by pasting its
+                    certificate below.</p>
+                <details id="mqtt-details">
+                    <summary>Private CA or self-signed certificate</summary>
+                    <label>Certificate in PEM format
+                        <textarea id="mqtt_ca" name="mqtt_ca" rows="4" maxlength="3072" spellcheck="false" autocomplete="off"
+                            placeholder="-----BEGIN CERTIFICATE-----"></textarea>
+                        <small>Leave empty for a broker with a publicly trusted certificate. The certificate must name the address used
+                            above.</small></label>
+                </details>
+            </article>
+
+            <article class="panel">
+                <h2>ESPHome</h2>
+                <label class="choice"><input type="checkbox" id="esphome_enable" name="esphome_enable"> Serve the ESPHome API to Home Assistant</label>
+                <small>Unencrypted, on port 6053. With this, leave the MQTT discovery off to avoid everything twice.</small>
+            </article>
+
+            <article class="panel">
+                <h2>Wi-Fi</h2>
+                <div class="grid">
+                    <label>Network name<input type="text" id="wifi_ssid" name="wifi_ssid" maxlength="32" spellcheck="false" required></label>
+                    <label>Password
+                        <input type="password" id="wifi_pass" name="wifi_pass" maxlength="127" autocomplete="new-password" data-secret></label>
+                </div>
+                <label class="choice"><input type="checkbox" id="wifi_open"> Open network, no password</label>
+                <details id="network-details">
+                    <summary>Enterprise and fixed address</summary>
+                    <label class="choice"><input type="checkbox" id="wifi_wpa2ent" name="wifi_wpa2ent"> WPA2 Enterprise</label>
+                    <div class="grid">
+                        <label>Enterprise username<input type="text" id="wifi_username" name="wifi_username" maxlength="127" autocomplete="off"></label>
+                    </div>
+                    <label class="choice"><input type="checkbox" id="v4dhcp" name="v4dhcp"> Get the address with DHCP</label>
+                    <div class="grid">
+                        <label>IPv4 address<input type="text" id="v4addr" name="v4addr" inputmode="decimal"></label>
+                        <label>Mask length<input type="number" id="v4mask" name="v4mask" min="0" max="30" required></label>
+                        <label>Gateway<input type="text" id="v4gw" name="v4gw" inputmode="decimal"></label>
+                        <label>DNS 1<input type="text" id="dns1" name="dns1" inputmode="decimal"></label>
+                        <label>DNS 2<input type="text" id="dns2" name="dns2" inputmode="decimal"></label>
+                    </div>
+                </details>
+            </article>
+
+            <article class="panel">
+                <h2>Device</h2>
+                <label>New admin token
+                    <input type="password" id="admin_token" name="admin_token" minlength="16" maxlength="128" autocomplete="new-password" data-secret>
+                    <small><span id="token-keep">Leave empty for no change. </span>16 to 128 characters without spaces. Keep a copy: the device
+                        stores only a hash of it.</small></label>
+            </article>
+
+            <div class="row">
+                <button type="submit" class="primary">Save settings</button>
+                <small>The device restarts to use them.</small>
+            </div>
+        </fieldset>
+    </form>
+</section>
+
+<section class="page" id="maintenance" hidden>
+    <h1>Maintenance</h1>
+    <article class="panel">
+        <h2>Firmware update</h2>
+        <p>Upload an image made with <code>./make_ota_image_c3</code> or <code>./make_ota_image_wroom32</code>, or let the device
+            download it. The device checks the image and restarts into it.</p>
+        <form name="firmware">
+            <label>Firmware image<input type="file" id="image" name="image" accept=".bin,application/octet-stream"></label>
+            <label>Or a URL to download it from
+                <input type="url" id="url" name="url" maxlength="512" pattern="https?://.+" placeholder="https://server.example/firmware.bin" spellcheck="false"></label>
+            <label class="choice"><input type="checkbox" id="insecure" name="insecure" autocomplete="off"> Skip the TLS certificate check</label>
+            <p class="hint">Only for development servers. Anyone able to intercept the connection can then replace the firmware.</p>
+            <details>
+                <summary>Private CA</summary>
+                <label>CA certificate in PEM format
+                    <textarea id="ca_pem" name="ca_pem" rows="4" maxlength="4096" spellcheck="false" autocomplete="off"
+                        placeholder="-----BEGIN CERTIFICATE-----"></textarea>
+                    <small>Leave empty for a server with a publicly trusted certificate.</small></label>
+            </details>
+            <button type="submit" class="primary">Update</button>
+        </form>
+    </article>
+    <article class="panel danger">
+        <h2>Factory reset</h2>
+        <p>Erases all settings, the Wi-Fi password and the admin token included, and restarts the device.</p>
+        <form name="factory-reset"><button type="submit">Erase settings</button></form>
+    </article>
+</section>
+
+<section class="page" id="log" hidden>
+    <h1>Live log</h1>
+    <article class="panel">
+        <p>Recent log lines, followed by new ones as they arrive. The log keeps running while you look at other tabs.</p>
+        <button id="show-log" type="button">Start live log</button>
+        <p id="log-status" class="form-status" role="status" hidden></p>
+        <pre id="log-lines" hidden></pre>
+    </article>
+</section>
+</main>
+</div>
+</body>
+</html>
