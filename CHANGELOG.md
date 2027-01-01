@@ -6,6 +6,8 @@ accompanied.
 
 ## Unreleased
 
+## 2.2.0 — 2027-01-02
+
 - The web UI has the look of `esp32temp` and `esp32clock`, including dark mode, with the settings grouped into cards.
 - Password fields, the meter key, and the admin token have a button that shows their content. Saved ones are fetched
   only when asked for, from the new `GET /conf/secrets`, which needs an admin token to be set.
